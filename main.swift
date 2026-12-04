@@ -17,6 +17,8 @@ final class Switcher: NSObject, NSApplicationDelegate {
     var entries: [Entry] = []
     var selected = 0
     var active = false
+    var steps = 0
+    var releasedEarly = false
     var status: NSStatusItem?
     func applicationDidFinishLaunching(_ notification: Notification) {
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -53,16 +55,22 @@ final class Switcher: NSObject, NSApplicationDelegate {
         if type == .keyDown && key == 48 && command && !event.flags.contains(.maskControl) && !event.flags.contains(.maskAlternate) {
             let reverse = event.flags.contains(.maskShift)
             if !active {
-                active = true; entries = []; selected = 0
-                DispatchQueue.main.async { [weak self] in self?.begin(reverse) }
-            } else if !entries.isEmpty { selected = (selected + (reverse ? -1 : 1) + entries.count) % entries.count; render() }
+                active = true; entries = []; selected = 0; steps = reverse ? -1 : 1; releasedEarly = false
+                DispatchQueue.main.async { [weak self] in self?.begin() }
+            } else {
+                steps += reverse ? -1 : 1
+                if !entries.isEmpty { selected = wrap(steps); render() }
+            }
             return nil
         }
         if active && type == .keyDown && key == 53 { cancel(); return nil }
-        if type == .flagsChanged && active && !command { commit() }
+        if type == .flagsChanged && active && !command {
+            if entries.isEmpty { releasedEarly = true } else { commit() }
+        }
         return Unmanaged.passUnretained(event)
     }
-    func begin(_ reverse: Bool) {
+    func wrap(_ s: Int) -> Int { ((s % entries.count) + entries.count) % entries.count }
+    func begin() {
         guard active else { return }
         let front = NSWorkspace.shared.frontmostApplication
         let apps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular && !$0.isTerminated }.sorted { a,b in
@@ -88,8 +96,8 @@ final class Switcher: NSObject, NSApplicationDelegate {
             }
         }
         guard !entries.isEmpty else { cancel(); return }
-        selected = reverse ? entries.count - 1 : min(1, entries.count - 1)
-        render()
+        selected = wrap(steps)
+        if releasedEarly { commit() } else { render() }
     }
     func render() {
         guard active, !entries.isEmpty else { return }
@@ -125,9 +133,10 @@ final class Switcher: NSObject, NSApplicationDelegate {
         guard active, entries.indices.contains(selected) else { cancel(); return }
         let entry = entries[selected]; cancel()
         if attribute(entry.window, kAXMinimizedAttribute) as? Bool == true { AXUIElementSetAttributeValue(entry.window, kAXMinimizedAttribute as CFString, kCFBooleanFalse) }
-        entry.app.activate(options: [])
-        AXUIElementPerformAction(entry.window, kAXRaiseAction as CFString)
+        AXUIElementSetAttributeValue(entry.window, kAXMainAttribute as CFString, kCFBooleanTrue)
         AXUIElementSetAttributeValue(AXUIElementCreateApplication(entry.app.processIdentifier), kAXFocusedWindowAttribute as CFString, entry.window)
+        AXUIElementPerformAction(entry.window, kAXRaiseAction as CFString)
+        entry.app.activate(options: [])
     }
 }
 let application = NSApplication.shared

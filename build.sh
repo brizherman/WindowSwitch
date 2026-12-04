@@ -11,7 +11,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict><key>CFBundleExecutable</key><string>WindowSwitch</string><key>CFBundleIconFile</key><string>AppIcon</string><key>CFBundleIdentifier</key><string>local.windowswitch.native</string><key>CFBundleName</key><string>WindowSwitch</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleVersion</key><string>1</string><key>CFBundleShortVersionString</key><string>0.1</string><key>LSUIElement</key><true/><key>NSHighResolutionCapable</key><true/></dict></plist>
 PLIST
-codesign --force --sign - "$APP"
+codesign --force --sign "WindowSwitch Local" "$APP"
 mkdir -p build/dmg-root
 cp -R "$APP" build/dmg-root/
 ln -sfn /Applications build/dmg-root/Applications

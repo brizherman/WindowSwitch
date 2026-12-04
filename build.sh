@@ -3,12 +3,13 @@ set -euo pipefail
 cd "$(dirname "$0")"
 if [[ $(uname -s) != Darwin ]]; then echo 'Requires macOS and Xcode Command Line Tools.'; exit 1; fi
 APP="$PWD/build/WindowSwitch.app"
-mkdir -p "$APP/Contents/MacOS"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 xcrun swiftc -O -framework AppKit -framework ApplicationServices main.swift -o "$APP/Contents/MacOS/WindowSwitch"
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict><key>CFBundleExecutable</key><string>WindowSwitch</string><key>CFBundleIdentifier</key><string>local.windowswitch.native</string><key>CFBundleName</key><string>WindowSwitch</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleVersion</key><string>1</string><key>CFBundleShortVersionString</key><string>0.1</string><key>LSUIElement</key><true/><key>NSHighResolutionCapable</key><true/></dict></plist>
+<plist version="1.0"><dict><key>CFBundleExecutable</key><string>WindowSwitch</string><key>CFBundleIconFile</key><string>AppIcon</string><key>CFBundleIdentifier</key><string>local.windowswitch.native</string><key>CFBundleName</key><string>WindowSwitch</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleVersion</key><string>1</string><key>CFBundleShortVersionString</key><string>0.1</string><key>LSUIElement</key><true/><key>NSHighResolutionCapable</key><true/></dict></plist>
 PLIST
 codesign --force --sign - "$APP"
 mkdir -p build/dmg-root

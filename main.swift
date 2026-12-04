@@ -19,6 +19,8 @@ final class Switcher: NSObject, NSApplicationDelegate {
     var active = false
     var steps = 0
     var releasedEarly = false
+    var base = -1
+    var seen: [AXUIElement] = []
     var status: NSStatusItem?
     func applicationDidFinishLaunching(_ notification: Notification) {
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -59,7 +61,7 @@ final class Switcher: NSObject, NSApplicationDelegate {
                 DispatchQueue.main.async { [weak self] in self?.begin() }
             } else {
                 steps += reverse ? -1 : 1
-                if !entries.isEmpty { selected = wrap(steps); render() }
+                if !entries.isEmpty { selected = wrap(base + steps); render() }
             }
             return nil
         }
@@ -74,29 +76,32 @@ final class Switcher: NSObject, NSApplicationDelegate {
         guard active else { return }
         let front = NSWorkspace.shared.frontmostApplication
         let apps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular && !$0.isTerminated }.sorted { a,b in
-            if a.processIdentifier == b.processIdentifier { return false }
-            if a.processIdentifier == front?.processIdentifier { return true }
-            if b.processIdentifier == front?.processIdentifier { return false }
-            return (a.localizedName ?? "") < (b.localizedName ?? "")
+            let order = (a.localizedName ?? "").localizedStandardCompare(b.localizedName ?? "")
+            return order == .orderedSame ? a.processIdentifier < b.processIdentifier : order == .orderedAscending
         }
+        var current: [AXUIElement] = []
+        var focusedFront: CFTypeRef?
         for app in apps {
             let ax = AXUIElementCreateApplication(app.processIdentifier)
             AXUIElementSetMessagingTimeout(ax, 0.15)
             guard let windows = attribute(ax, kAXWindowsAttribute) as? [AXUIElement] else { continue }
-            let focused = attribute(ax, kAXFocusedWindowAttribute)
-            let ordered = windows.sorted { a,b in
-                guard let focused = focused else { return false }
-                return CFEqual(a, focused) && !CFEqual(b, focused)
-            }
-            for window in ordered {
+            if app.processIdentifier == front?.processIdentifier { focusedFront = attribute(ax, kAXFocusedWindowAttribute) }
+            var found: [(rank: Int, entry: Entry)] = []
+            for window in windows {
                 let role = attribute(window, kAXRoleAttribute) as? String
                 guard role == kAXWindowRole else { continue }
+                current.append(window)
+                if !seen.contains(where: { CFEqual($0, window) }) { seen.append(window) }
+                let rank = seen.firstIndex(where: { CFEqual($0, window) }) ?? Int.max
                 let title = attribute(window, kAXTitleAttribute) as? String ?? ""
-                entries.append(Entry(app: app, window: window, title: title.isEmpty ? (app.localizedName ?? "Untitled") : title))
+                found.append((rank, Entry(app: app, window: window, title: title.isEmpty ? (app.localizedName ?? "Untitled") : title)))
             }
+            entries += found.sorted { $0.rank < $1.rank }.map { $0.entry }
         }
+        seen = seen.filter { w in current.contains(where: { CFEqual($0, w) }) }
         guard !entries.isEmpty else { cancel(); return }
-        selected = wrap(steps)
+        if let focused = focusedFront, let i = entries.firstIndex(where: { CFEqual($0.window, focused) }) { base = i } else { base = steps > 0 ? -1 : 0 }
+        selected = wrap(base + steps)
         if releasedEarly { commit() } else { render() }
     }
     func render() {

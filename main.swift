@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import ServiceManagement
 
 struct Entry {
     let app: NSRunningApplication
@@ -26,15 +27,32 @@ final class Switcher: NSObject, NSApplicationDelegate {
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         status?.button?.title = "⇥"
         let menu = NSMenu()
-        menu.addItem(NSMenuItem(title: "Enable / Retry Permissions", action: #selector(enable), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: "Enable / Retry Permissions", action: #selector(retry), keyEquivalent: ""))
+        let login = NSMenuItem(title: "Open at Login", action: #selector(toggleLogin(_:)), keyEquivalent: "")
+        menu.addItem(login)
         menu.addItem(NSMenuItem(title: "Quit WindowSwitch", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         menu.items.first?.target = self
+        login.target = self
         status?.menu = menu
-        enable()
+        if !UserDefaults.standard.bool(forKey: "loginConfigured") {
+            try? SMAppService.mainApp.register()
+            UserDefaults.standard.set(true, forKey: "loginConfigured")
+        }
+        login.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        // macOS publica este aviso cuando cambian los permisos de Accessibility: activar sin reiniciar la app.
+        DistributedNotificationCenter.default().addObserver(forName: NSNotification.Name("com.apple.accessibility.api"), object: nil, queue: .main) { [weak self] _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self?.enable(prompt: false) }
+        }
+        enable(prompt: true)
     }
-    @objc func enable() {
+    @objc func retry() { enable(prompt: true) }
+    @objc func toggleLogin(_ item: NSMenuItem) {
+        if SMAppService.mainApp.status == .enabled { try? SMAppService.mainApp.unregister() } else { try? SMAppService.mainApp.register() }
+        item.state = SMAppService.mainApp.status == .enabled ? .on : .off
+    }
+    func enable(prompt: Bool) {
         if tap != nil { return }
-        let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
+        let options = ["AXTrustedCheckOptionPrompt": prompt] as CFDictionary
         guard AXIsProcessTrustedWithOptions(options) else { return }
         let mask = (1 << CGEventType.keyDown.rawValue) | (1 << CGEventType.keyUp.rawValue) | (1 << CGEventType.flagsChanged.rawValue)
         tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap, eventsOfInterest: CGEventMask(mask), callback: { _, type, event, context in
@@ -43,6 +61,7 @@ final class Switcher: NSObject, NSApplicationDelegate {
             return owner.handle(type, event)
         }, userInfo: Unmanaged.passUnretained(self).toOpaque())
         guard let tap = tap else {
+            if !prompt { return }
             let alert = NSAlert(); alert.messageText = "Keyboard access unavailable"; alert.informativeText = "Check Privacy & Security > Accessibility and Input Monitoring, then retry from the menu bar."; alert.runModal(); return
         }
         if let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) { CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes) }

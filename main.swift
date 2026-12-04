@@ -103,10 +103,10 @@ final class Switcher: NSObject, NSApplicationDelegate {
         guard active, !entries.isEmpty else { return }
         let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
         guard let screen = screen else { return }
-        let columns = max(1, min(8, Int((screen.visibleFrame.width - 40) / 132)))
+        let columns = max(1, min(8, Int((screen.visibleFrame.width - 40) / 156)))
         let start = (selected / columns) * columns
         let visible = Array(entries[start..<min(start + columns, entries.count)])
-        let width = CGFloat(visible.count * 132 + 24), height: CGFloat = 130
+        let width = CGFloat(visible.count * 156 + 24), height: CGFloat = 178
         if panel == nil {
             let p = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
             p.isOpaque = false; p.backgroundColor = .clear; p.hasShadow = true; p.level = .floating
@@ -117,11 +117,11 @@ final class Switcher: NSObject, NSApplicationDelegate {
         root.material = .hudWindow; root.blendingMode = .behindWindow; root.state = .active
         root.wantsLayer = true; root.layer?.cornerRadius = 15; root.layer?.masksToBounds = true
         for (i, entry) in visible.enumerated() {
-            let tile = NSView(frame: NSRect(x: 12 + i*132,y: 14,width: 128,height: 104)); tile.wantsLayer = true
+            let tile = NSView(frame: NSRect(x: 12 + i*156,y: 14,width: 152,height: 152)); tile.wantsLayer = true
             if start+i == selected { tile.layer?.backgroundColor = NSColor.selectedContentBackgroundColor.cgColor; tile.layer?.cornerRadius = 10 }
-            let icon = NSImageView(frame: NSRect(x: 40,y: 49,width: 48,height: 48)); icon.image = entry.app.icon; icon.imageScaling = .scaleProportionallyUpOrDown; tile.addSubview(icon)
-            let label = NSTextField(labelWithString: entry.title); label.frame = NSRect(x: 4,y: 20,width: 120,height: 24); label.alignment = .center; label.lineBreakMode = .byTruncatingTail; label.font = .systemFont(ofSize: 12); label.textColor = .white; tile.addSubview(label)
-            let appLabel = NSTextField(labelWithString: entry.app.localizedName ?? ""); appLabel.frame = NSRect(x: 4,y: 4,width: 120,height: 16); appLabel.alignment = .center; appLabel.font = .systemFont(ofSize: 10); appLabel.textColor = .white; tile.addSubview(appLabel)
+            let icon = NSImageView(frame: NSRect(x: 28,y: 50,width: 96,height: 96)); icon.image = entry.app.icon; icon.imageScaling = .scaleProportionallyUpOrDown; tile.addSubview(icon)
+            let label = NSTextField(labelWithString: entry.title); label.frame = NSRect(x: 4,y: 24,width: 144,height: 24); label.alignment = .center; label.lineBreakMode = .byTruncatingTail; label.font = .systemFont(ofSize: 12); label.textColor = .white; tile.addSubview(label)
+            let appLabel = NSTextField(labelWithString: entry.app.localizedName ?? ""); appLabel.frame = NSRect(x: 4,y: 6,width: 144,height: 16); appLabel.alignment = .center; appLabel.font = .systemFont(ofSize: 10); appLabel.textColor = .white; tile.addSubview(appLabel)
             root.addSubview(tile)
         }
         panel?.contentView = root

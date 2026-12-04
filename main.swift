@@ -22,6 +22,10 @@ final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var releasedEarly = false
     var base = -1
     var seen: [AXUIElement] = []
+    var recent: [AXUIElement] = []
+    var generation = 0
+    // Las consultas de Accessibility van en segundo plano para que una app lenta no congele el teclado.
+    let axQueue = DispatchQueue(label: "local.windowswitch.ax", qos: .userInteractive)
     var status: NSStatusItem?
     let permItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -33,6 +37,10 @@ final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         let login = NSMenuItem(title: "Open at Login", action: #selector(toggleLogin(_:)), keyEquivalent: "")
         menu.addItem(login)
+        let remember = NSMenuItem(title: "Start at Last Used Window", action: #selector(toggleRemember(_:)), keyEquivalent: "")
+        remember.target = self
+        remember.state = rememberLast ? .on : .off
+        menu.addItem(remember)
         menu.addItem(NSMenuItem(title: "Quit WindowSwitch", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         permItem.target = self
         login.target = self
@@ -63,6 +71,16 @@ final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func toggleLogin(_ item: NSMenuItem) {
         if SMAppService.mainApp.status == .enabled { try? SMAppService.mainApp.unregister() } else { try? SMAppService.mainApp.register() }
         item.state = SMAppService.mainApp.status == .enabled ? .on : .off
+    }
+    // Si está activo, el primer ⌘Tab selecciona la última ventana usada; si no, la siguiente en orden alfabético.
+    var rememberLast: Bool { UserDefaults.standard.object(forKey: "rememberLast") as? Bool ?? true }
+    @objc func toggleRemember(_ item: NSMenuItem) {
+        UserDefaults.standard.set(!rememberLast, forKey: "rememberLast")
+        item.state = rememberLast ? .on : .off
+    }
+    func touch(_ window: AXUIElement) {
+        recent.removeAll { CFEqual($0, window) }
+        recent.insert(window, at: 0)
     }
     func enable(prompt: Bool) {
         if tap != nil { return }
@@ -107,33 +125,52 @@ final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func wrap(_ s: Int) -> Int { ((s % entries.count) + entries.count) % entries.count }
     func begin() {
         guard active else { return }
-        let front = NSWorkspace.shared.frontmostApplication
+        generation += 1
+        let gen = generation
+        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
         let apps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular && !$0.isTerminated }.sorted { a,b in
             let order = (a.localizedName ?? "").localizedStandardCompare(b.localizedName ?? "")
             return order == .orderedSame ? a.processIdentifier < b.processIdentifier : order == .orderedAscending
         }
+        axQueue.async { [weak self] in
+            var groups: [(app: NSRunningApplication, windows: [(window: AXUIElement, title: String)])] = []
+            var focusedFront: CFTypeRef?
+            for app in apps {
+                let ax = AXUIElementCreateApplication(app.processIdentifier)
+                AXUIElementSetMessagingTimeout(ax, 0.15)
+                guard let windows = attribute(ax, kAXWindowsAttribute) as? [AXUIElement] else { continue }
+                if app.processIdentifier == front { focusedFront = attribute(ax, kAXFocusedWindowAttribute) }
+                var list: [(window: AXUIElement, title: String)] = []
+                for window in windows {
+                    guard attribute(window, kAXRoleAttribute) as? String == kAXWindowRole else { continue }
+                    list.append((window, attribute(window, kAXTitleAttribute) as? String ?? ""))
+                }
+                groups.append((app, list))
+            }
+            DispatchQueue.main.async { self?.finish(gen, groups, focusedFront) }
+        }
+    }
+    func finish(_ gen: Int, _ groups: [(app: NSRunningApplication, windows: [(window: AXUIElement, title: String)])], _ focusedFront: CFTypeRef?) {
+        guard active, gen == generation else { return }
         var current: [AXUIElement] = []
-        var focusedFront: CFTypeRef?
-        for app in apps {
-            let ax = AXUIElementCreateApplication(app.processIdentifier)
-            AXUIElementSetMessagingTimeout(ax, 0.15)
-            guard let windows = attribute(ax, kAXWindowsAttribute) as? [AXUIElement] else { continue }
-            if app.processIdentifier == front?.processIdentifier { focusedFront = attribute(ax, kAXFocusedWindowAttribute) }
+        for group in groups {
             var found: [(rank: Int, entry: Entry)] = []
-            for window in windows {
-                let role = attribute(window, kAXRoleAttribute) as? String
-                guard role == kAXWindowRole else { continue }
+            for (window, title) in group.windows {
                 current.append(window)
                 if !seen.contains(where: { CFEqual($0, window) }) { seen.append(window) }
                 let rank = seen.firstIndex(where: { CFEqual($0, window) }) ?? Int.max
-                let title = attribute(window, kAXTitleAttribute) as? String ?? ""
-                found.append((rank, Entry(app: app, window: window, title: title.isEmpty ? (app.localizedName ?? "Untitled") : title)))
+                found.append((rank, Entry(app: group.app, window: window, title: title.isEmpty ? (group.app.localizedName ?? "Untitled") : title)))
             }
             entries += found.sorted { $0.rank < $1.rank }.map { $0.entry }
         }
         seen = seen.filter { w in current.contains(where: { CFEqual($0, w) }) }
+        recent = recent.filter { w in current.contains(where: { CFEqual($0, w) }) }
         guard !entries.isEmpty else { cancel(); return }
-        if let focused = focusedFront, let i = entries.firstIndex(where: { CFEqual($0.window, focused) }) { base = i } else { base = steps > 0 ? -1 : 0 }
+        var focusedIndex: Int?
+        if let focused = focusedFront, let i = entries.firstIndex(where: { CFEqual($0.window, focused) }) { focusedIndex = i; touch(entries[i].window) }
+        if let i = focusedIndex { base = i } else { base = steps > 0 ? -1 : 0 }
+        // El primer Tab va a la ventana anterior; los siguientes avanzan en orden alfabético desde ahí.
+        if rememberLast && steps > 0, recent.count > 1, let i = entries.firstIndex(where: { CFEqual($0.window, recent[1]) }) { base = i - 1 }
         selected = wrap(base + steps)
         if releasedEarly { commit() } else { render() }
     }
@@ -170,11 +207,16 @@ final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func commit() {
         guard active, entries.indices.contains(selected) else { cancel(); return }
         let entry = entries[selected]; cancel()
-        if attribute(entry.window, kAXMinimizedAttribute) as? Bool == true { AXUIElementSetAttributeValue(entry.window, kAXMinimizedAttribute as CFString, kCFBooleanFalse) }
-        AXUIElementSetAttributeValue(entry.window, kAXMainAttribute as CFString, kCFBooleanTrue)
-        AXUIElementSetAttributeValue(AXUIElementCreateApplication(entry.app.processIdentifier), kAXFocusedWindowAttribute as CFString, entry.window)
-        AXUIElementPerformAction(entry.window, kAXRaiseAction as CFString)
-        entry.app.activate(options: [])
+        touch(entry.window)
+        axQueue.async {
+            let ax = AXUIElementCreateApplication(entry.app.processIdentifier)
+            AXUIElementSetMessagingTimeout(ax, 0.5)
+            if attribute(entry.window, kAXMinimizedAttribute) as? Bool == true { AXUIElementSetAttributeValue(entry.window, kAXMinimizedAttribute as CFString, kCFBooleanFalse) }
+            AXUIElementSetAttributeValue(entry.window, kAXMainAttribute as CFString, kCFBooleanTrue)
+            AXUIElementSetAttributeValue(ax, kAXFocusedWindowAttribute as CFString, entry.window)
+            AXUIElementPerformAction(entry.window, kAXRaiseAction as CFString)
+            DispatchQueue.main.async { entry.app.activate(options: []) }
+        }
     }
 }
 let application = NSApplication.shared

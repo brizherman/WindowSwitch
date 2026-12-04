@@ -12,7 +12,7 @@ func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
     guard AXUIElementCopyAttributeValue(element, key as CFString, &value) == .success else { return nil }
     return value
 }
-final class Switcher: NSObject, NSApplicationDelegate {
+final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var tap: CFMachPort?
     var panel: NSPanel?
     var entries: [Entry] = []
@@ -23,15 +23,18 @@ final class Switcher: NSObject, NSApplicationDelegate {
     var base = -1
     var seen: [AXUIElement] = []
     var status: NSStatusItem?
+    let permItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     func applicationDidFinishLaunching(_ notification: Notification) {
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         status?.button?.title = "⇥"
         let menu = NSMenu()
-        menu.addItem(NSMenuItem(title: "Enable / Retry Permissions", action: #selector(retry), keyEquivalent: ""))
+        menu.delegate = self
+        menu.addItem(permItem)
+        menu.addItem(.separator())
         let login = NSMenuItem(title: "Open at Login", action: #selector(toggleLogin(_:)), keyEquivalent: "")
         menu.addItem(login)
         menu.addItem(NSMenuItem(title: "Quit WindowSwitch", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
-        menu.items.first?.target = self
+        permItem.target = self
         login.target = self
         status?.menu = menu
         if !UserDefaults.standard.bool(forKey: "loginConfigured") {
@@ -45,7 +48,18 @@ final class Switcher: NSObject, NSApplicationDelegate {
         }
         enable(prompt: true)
     }
-    @objc func retry() { enable(prompt: true) }
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        if let tap = tap, CGEvent.tapIsEnabled(tap: tap) {
+            permItem.title = "WindowSwitch is active"; permItem.action = nil
+        } else {
+            permItem.title = "Grant Accessibility Permission…"; permItem.action = #selector(grant)
+        }
+    }
+    @objc func grant() {
+        if let tap = tap { CGEvent.tapEnable(tap: tap, enable: true); return }
+        enable(prompt: false)
+        if tap == nil, let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") { NSWorkspace.shared.open(url) }
+    }
     @objc func toggleLogin(_ item: NSMenuItem) {
         if SMAppService.mainApp.status == .enabled { try? SMAppService.mainApp.unregister() } else { try? SMAppService.mainApp.register() }
         item.state = SMAppService.mainApp.status == .enabled ? .on : .off
@@ -62,7 +76,7 @@ final class Switcher: NSObject, NSApplicationDelegate {
         }, userInfo: Unmanaged.passUnretained(self).toOpaque())
         guard let tap = tap else {
             if !prompt { return }
-            let alert = NSAlert(); alert.messageText = "Keyboard access unavailable"; alert.informativeText = "Check Privacy & Security > Accessibility and Input Monitoring, then retry from the menu bar."; alert.runModal(); return
+            let alert = NSAlert(); alert.messageText = "Keyboard access unavailable"; alert.informativeText = "Check Privacy & Security > Accessibility and Input Monitoring, then choose Grant Accessibility Permission… in the ⇥ menu bar menu."; alert.runModal(); return
         }
         if let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) { CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes) }
         CGEvent.tapEnable(tap: tap, enable: true)

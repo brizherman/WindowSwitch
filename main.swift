@@ -35,8 +35,8 @@ func find(_ root: AXUIElement, identifier: String, depth: Int) -> AXUIElement? {
 // ⌘ y ⌥ derechos (bits de dispositivo de CGEventFlags) más 1…5 de la fila de números.
 let rightCommand: UInt64 = 0x10, rightOption: UInt64 = 0x40
 let digitKeys: [Int64] = [18, 19, 20, 21, 23]
-// Atajo interno que la app configura en macOS para "Switch to Desktop N": Control+Option+Shift+N.
-let internalModifiers = 917504
+// Atajo que la app configura en macOS para "Switch to Desktop N": Control+N (también sirve para saltar de escritorio a mano).
+let internalModifiers = 262144
 struct Desktops { let count: Int; let current: Int }
 final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var tap: CFMachPort?
@@ -126,7 +126,7 @@ final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
         mouse(.mouseMoved); mouse(.leftMouseDown); mouse(.leftMouseDragged)
         for down in [true, false] {
             let e = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(digitKeys[desktop - 1]), keyDown: down)
-            e?.flags = [.maskControl, .maskAlternate, .maskShift]; e?.post(tap: .cghidEventTap)
+            e?.flags = [.maskControl]; e?.post(tap: .cghidEventTap)
         }
         usleep(700_000)
         mouse(.leftMouseUp)
@@ -367,7 +367,7 @@ final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 }
-// Activa "Switch to Desktop 1…5" con Control+Option+Shift+N si no está ya así, y lo aplica sin cerrar sesión.
+// Activa "Switch to Desktop 1…5" con Control+N si no está ya así, y lo aplica sin cerrar sesión.
 func setupDesktopShortcuts() {
     let current = UserDefaults(suiteName: "com.apple.symbolichotkeys")?.dictionary(forKey: "AppleSymbolicHotKeys") ?? [:]
     let pending = (1...5).filter { n in

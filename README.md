@@ -9,7 +9,7 @@ Swift syntax parse and shell syntax check performed on Linux only. macOS compila
 
 ## Move window to desktop
 Right ⌘ + right ⌥ + 1…5 moves the focused window to that desktop (left ⌘⌥ + number is passed through to apps). If the desktop does not exist, WindowSwitch opens Mission Control, presses "+" and closes it.
-- How: on first launch the app enables macOS "Switch to Desktop 1…5" as Control+Option+Shift+1…5 (applied with `activateSettings -u`, no logout). To move, it holds a synthetic click on an empty spot of the title bar, sends that shortcut and releases (same trick as dragging a window while switching desktops).
+- How: on first launch the app enables macOS "Switch to Desktop 1…5" as Control+1…5 (also usable by hand to jump between desktops) (applied with `activateSettings -u`, no logout). To move, it holds a synthetic click on an empty spot of the title bar, sends that shortcut and releases (same trick as dragging a window while switching desktops).
 - Reads the desktop list with the private, read-only `CGSCopyManagedDisplaySpaces`; no SIP changes.
 - Toggle in the ⇥ menu: Move Window to Desktop. Turning it off does not remove the macOS shortcuts (System Settings > Keyboard > Keyboard Shortcuts > Mission Control).
 - Limits: not for full-screen windows; beeps if no safe title-bar spot is found; multiple displays untested.

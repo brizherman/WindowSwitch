@@ -147,13 +147,19 @@ final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     // Abre Mission Control, pulsa "+" las veces necesarias y lo cierra.
     func addDesktops(_ count: Int) -> Bool {
-        guard let dock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first else { return false }
-        let ax = AXUIElementCreateApplication(dock.processIdentifier)
-        AXUIElementSetMessagingTimeout(ax, 1)
+        // Mission Control vive en WindowManager en macOS recientes y en el Dock en versiones anteriores.
+        let owners = ["com.apple.WindowManager", "com.apple.dock"].compactMap { NSRunningApplication.runningApplications(withBundleIdentifier: $0).first }.map { app -> AXUIElement in
+            let ax = AXUIElementCreateApplication(app.processIdentifier); AXUIElementSetMessagingTimeout(ax, 1); return ax
+        }
+        guard !owners.isEmpty else { return false }
+        func search(_ id: String, _ depth: Int) -> AXUIElement? {
+            for ax in owners { if let found = find(ax, identifier: id, depth: depth) { return found } }
+            return nil
+        }
         DispatchQueue.main.sync { _ = NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Mission Control.app")) }
         var button: AXUIElement?
         for _ in 0..<40 {
-            if let b = find(ax, identifier: "mc.spaces.add", depth: 6) { button = b; break }
+            if let b = search("mc.spaces.add", 6) { button = b; break }
             usleep(50_000)
         }
         var ok = button != nil
@@ -164,7 +170,7 @@ final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 usleep(400_000)
             }
         }
-        if find(ax, identifier: "mc", depth: 3) != nil {
+        if search("mc.display", 3) != nil || search("mc", 3) != nil {
             for down in [true, false] { let e = CGEvent(keyboardEventSource: nil, virtualKey: 53, keyDown: down); e?.flags = []; e?.post(tap: .cghidEventTap) }
         }
         usleep(800_000)

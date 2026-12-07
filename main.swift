@@ -12,6 +12,32 @@ func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
     guard AXUIElementCopyAttributeValue(element, key as CFString, &value) == .success else { return nil }
     return value
 }
+func frameOf(_ element: AXUIElement) -> CGRect? {
+    guard let p = attribute(element, kAXPositionAttribute), let s = attribute(element, kAXSizeAttribute),
+          CFGetTypeID(p) == AXValueGetTypeID(), CFGetTypeID(s) == AXValueGetTypeID() else { return nil }
+    var point = CGPoint.zero, size = CGSize.zero
+    guard AXValueGetValue(p as! AXValue, .cgPoint, &point), AXValueGetValue(s as! AXValue, .cgSize, &size) else { return nil }
+    return CGRect(origin: point, size: size)
+}
+func element(_ ref: CFTypeRef?) -> AXUIElement? {
+    guard let ref = ref, CFGetTypeID(ref) == AXUIElementGetTypeID() else { return nil }
+    return (ref as! AXUIElement)
+}
+func find(_ root: AXUIElement, identifier: String, depth: Int) -> AXUIElement? {
+    if attribute(root, "AXIdentifier") as? String == identifier { return root }
+    guard depth > 0, let children = attribute(root, kAXChildrenAttribute) as? [AXUIElement] else { return nil }
+    for child in children { if let found = find(child, identifier: identifier, depth: depth - 1) { return found } }
+    return nil
+}
+// Función interna de macOS, solo de lectura: lista los escritorios de cada pantalla. No hay API pública equivalente.
+@_silgen_name("CGSMainConnectionID") func CGSMainConnectionID() -> Int32
+@_silgen_name("CGSCopyManagedDisplaySpaces") func CGSCopyManagedDisplaySpaces(_ cid: Int32) -> CFArray
+// ⌘ y ⌥ derechos (bits de dispositivo de CGEventFlags) más 1…5 de la fila de números.
+let rightCommand: UInt64 = 0x10, rightOption: UInt64 = 0x40
+let digitKeys: [Int64] = [18, 19, 20, 21, 23]
+// Atajo interno que la app configura en macOS para "Switch to Desktop N": Control+Option+Shift+N.
+let internalModifiers = 917504
+struct Desktops { let count: Int; let current: Int }
 final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var tap: CFMachPort?
     var panel: NSPanel?
@@ -41,6 +67,10 @@ final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
         remember.target = self
         remember.state = rememberLast ? .on : .off
         menu.addItem(remember)
+        let move = NSMenuItem(title: "Move Window to Desktop (Right ⌘⌥ 1–5)", action: #selector(toggleMove(_:)), keyEquivalent: "")
+        move.target = self
+        move.state = moveEnabled ? .on : .off
+        menu.addItem(move)
         menu.addItem(NSMenuItem(title: "Quit WindowSwitch", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         permItem.target = self
         login.target = self
@@ -55,6 +85,108 @@ final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self?.enable(prompt: false) }
         }
         enable(prompt: true)
+        if moveEnabled { moveQueue.async { setupDesktopShortcuts() } }
+    }
+    // MARK: Mover ventana a otro escritorio
+    var moveEnabled: Bool { UserDefaults.standard.object(forKey: "moveToDesktop") as? Bool ?? true }
+    var moving = false
+    let moveQueue = DispatchQueue(label: "local.windowswitch.move", qos: .userInitiated)
+    @objc func toggleMove(_ item: NSMenuItem) {
+        UserDefaults.standard.set(!moveEnabled, forKey: "moveToDesktop")
+        item.state = moveEnabled ? .on : .off
+        if moveEnabled { moveQueue.async { setupDesktopShortcuts() } }
+    }
+    func moveFocusedWindow(to desktop: Int) {
+        guard !moving, let app = NSWorkspace.shared.frontmostApplication else { NSSound.beep(); return }
+        moving = true
+        moveQueue.async { [weak self] in
+            let ok = self?.performMove(app: app, desktop: desktop) ?? false
+            DispatchQueue.main.async { self?.moving = false; if !ok { NSSound.beep() } }
+        }
+    }
+    func performMove(app: NSRunningApplication, desktop: Int) -> Bool {
+        let ax = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(ax, 0.5)
+        guard let window = element(attribute(ax, kAXFocusedWindowAttribute)),
+              attribute(window, "AXFullScreen") as? Bool != true,
+              let frame = frameOf(window), var spaces = desktops(at: frame) else { return false }
+        if spaces.current == desktop { return true }
+        if spaces.count < desktop {
+            guard addDesktops(desktop - spaces.count), let again = desktops(at: frame), again.count >= desktop else { return false }
+            spaces = again
+        }
+        guard let grip = gripPoint(window, frame) else { return false }
+        let original = CGEvent(source: nil)?.location ?? grip
+        let source = CGEventSource(stateID: .privateState)
+        func mouse(_ type: CGEventType) {
+            let e = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: grip, mouseButton: .left)
+            e?.flags = []; e?.setIntegerValueField(.mouseEventClickState, value: 1); e?.post(tap: .cghidEventTap)
+            usleep(60_000)
+        }
+        mouse(.mouseMoved); mouse(.leftMouseDown); mouse(.leftMouseDragged)
+        for down in [true, false] {
+            let e = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(digitKeys[desktop - 1]), keyDown: down)
+            e?.flags = [.maskControl, .maskAlternate, .maskShift]; e?.post(tap: .cghidEventTap)
+        }
+        usleep(700_000)
+        mouse(.leftMouseUp)
+        CGWarpMouseCursorPosition(original)
+        return true
+    }
+    // Escritorios normales (sin apps en pantalla completa) de la pantalla donde está la ventana.
+    func desktops(at frame: CGRect) -> Desktops? {
+        var display = CGMainDisplayID(), found: CGDirectDisplayID = 0, n: UInt32 = 0
+        if CGGetDisplaysWithPoint(CGPoint(x: frame.midX, y: frame.midY), 1, &found, &n) == .success, n > 0 { display = found }
+        let uuid = CGDisplayCreateUUIDFromDisplayID(display).map { CFUUIDCreateString(nil, $0.takeRetainedValue()) as String } ?? ""
+        guard let list = CGSCopyManagedDisplaySpaces(CGSMainConnectionID()) as? [[String: Any]], !list.isEmpty else { return nil }
+        let entry = list.first { ($0["Display Identifier"] as? String) == uuid } ?? list[0]
+        let normal = (entry["Spaces"] as? [[String: Any]] ?? []).filter { ($0["type"] as? Int) == 0 }
+        let currentID = (entry["Current Space"] as? [String: Any])?["ManagedSpaceID"] as? Int
+        let index = normal.firstIndex { ($0["ManagedSpaceID"] as? Int) == currentID }.map { $0 + 1 } ?? 0
+        return Desktops(count: normal.count, current: index)
+    }
+    // Abre Mission Control, pulsa "+" las veces necesarias y lo cierra.
+    func addDesktops(_ count: Int) -> Bool {
+        guard let dock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first else { return false }
+        let ax = AXUIElementCreateApplication(dock.processIdentifier)
+        AXUIElementSetMessagingTimeout(ax, 1)
+        DispatchQueue.main.sync { _ = NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Mission Control.app")) }
+        var button: AXUIElement?
+        for _ in 0..<40 {
+            if let b = find(ax, identifier: "mc.spaces.add", depth: 6) { button = b; break }
+            usleep(50_000)
+        }
+        var ok = button != nil
+        if let button = button {
+            usleep(300_000)
+            for _ in 0..<count {
+                if AXUIElementPerformAction(button, kAXPressAction as CFString) != .success { ok = false; break }
+                usleep(400_000)
+            }
+        }
+        if find(ax, identifier: "mc", depth: 3) != nil {
+            for down in [true, false] { let e = CGEvent(keyboardEventSource: nil, virtualKey: 53, keyDown: down); e?.flags = []; e?.post(tap: .cghidEventTap) }
+        }
+        usleep(800_000)
+        return ok
+    }
+    // Punto de la barra de título donde "agarrar" la ventana: zona vacía, nunca un botón, pestaña o campo de texto.
+    func gripPoint(_ window: AXUIElement, _ frame: CGRect) -> CGPoint? {
+        var candidates: [CGPoint] = []
+        if let zoom = element(attribute(window, kAXZoomButtonAttribute)).flatMap(frameOf), zoom.width > 0 {
+            candidates += [CGPoint(x: zoom.maxX + 6, y: zoom.midY), CGPoint(x: frame.midX, y: zoom.midY)]
+        }
+        candidates += [CGPoint(x: frame.minX + 90, y: frame.minY + 12), CGPoint(x: frame.midX, y: frame.minY + 12)]
+        let blocked: Set<String> = ["AXButton", "AXRadioButton", "AXCheckBox", "AXTextField", "AXTextArea", "AXPopUpButton", "AXMenuButton", "AXComboBox", "AXSearchField", "AXTabGroup", "AXLink", "AXSlider"]
+        let system = AXUIElementCreateSystemWide()
+        for point in candidates where frame.contains(point) {
+            var hit: AXUIElement?
+            guard AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &hit) == .success, let hit = hit else { continue }
+            let role = attribute(hit, kAXRoleAttribute) as? String ?? ""
+            let owner = CFEqual(hit, window) ? window : element(attribute(hit, kAXWindowAttribute))
+            if let owner = owner, CFEqual(owner, window), !blocked.contains(role) { return point }
+        }
+        return nil
     }
     func menuNeedsUpdate(_ menu: NSMenu) {
         if let tap = tap, CGEvent.tapIsEnabled(tap: tap) {
@@ -105,6 +237,16 @@ final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         let key = event.getIntegerValueField(.keyboardEventKeycode)
         let command = event.flags.contains(.maskCommand)
+        // ⌘ derecho + ⌥ derecho + 1…5: mover la ventana activa a ese escritorio. Con las teclas izquierdas pasa normal a la app.
+        if (type == .keyDown || type == .keyUp), moveEnabled, let index = digitKeys.firstIndex(of: key) {
+            let raw = event.flags.rawValue
+            if raw & rightCommand != 0, raw & rightOption != 0, !event.flags.contains(.maskControl), !event.flags.contains(.maskShift) {
+                if type == .keyDown, !active, event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
+                    DispatchQueue.main.async { [weak self] in self?.moveFocusedWindow(to: index + 1) }
+                }
+                return nil
+            }
+        }
         if type == .keyDown && key == 48 && command && !event.flags.contains(.maskControl) && !event.flags.contains(.maskAlternate) {
             let reverse = event.flags.contains(.maskShift)
             if !active {
@@ -217,6 +359,24 @@ final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
             AXUIElementPerformAction(entry.window, kAXRaiseAction as CFString)
             DispatchQueue.main.async { entry.app.activate(options: []) }
         }
+    }
+}
+// Activa "Switch to Desktop 1…5" con Control+Option+Shift+N si no está ya así, y lo aplica sin cerrar sesión.
+func setupDesktopShortcuts() {
+    let current = UserDefaults(suiteName: "com.apple.symbolichotkeys")?.dictionary(forKey: "AppleSymbolicHotKeys") ?? [:]
+    let pending = (1...5).filter { n in
+        guard let item = current[String(117 + n)] as? [String: Any], (item["enabled"] as? NSNumber)?.boolValue == true,
+              let params = (item["value"] as? [String: Any])?["parameters"] as? [Int] else { return true }
+        return params != [48 + n, Int(digitKeys[n - 1]), internalModifiers]
+    }
+    guard !pending.isEmpty else { return }
+    var arguments = ["write", "com.apple.symbolichotkeys", "AppleSymbolicHotKeys", "-dict-add"]
+    for n in pending {
+        arguments += [String(117 + n), "<dict><key>enabled</key><true/><key>value</key><dict><key>parameters</key><array><integer>\(48 + n)</integer><integer>\(digitKeys[n - 1])</integer><integer>\(internalModifiers)</integer></array><key>type</key><string>standard</string></dict></dict>"]
+    }
+    for (tool, args) in [("/usr/bin/defaults", arguments), ("/System/Library/PrivateFrameworks/SystemAdministration.framework/Resources/activateSettings", ["-u"])] {
+        let process = Process(); process.executableURL = URL(fileURLWithPath: tool); process.arguments = args
+        try? process.run(); process.waitUntilExit()
     }
 }
 let application = NSApplication.shared

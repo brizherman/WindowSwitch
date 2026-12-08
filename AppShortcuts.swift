@@ -44,6 +44,21 @@ struct Hotkey: Codable, Equatable {
         }
         return ok(cmd, f.contains(.maskCommand), 0x08, 0x10) && ok(opt, f.contains(.maskAlternate), 0x20, 0x40)
     }
+    // Siguen presionados los modificadores del atajo (para saber cuándo se suelta el de cambiar ventanas).
+    func held(_ f: CGEventFlags) -> Bool {
+        func ok(_ s: Side, _ on: Bool, _ l: UInt64, _ r: UInt64) -> Bool {
+            switch s { case .none: return true; case .any: return on; case .left: return f.rawValue & l != 0; case .right: return f.rawValue & r != 0 }
+        }
+        return ok(cmd, f.contains(.maskCommand), 0x08, 0x10) && ok(opt, f.contains(.maskAlternate), 0x20, 0x40) && (!ctrl || f.contains(.maskControl))
+    }
+    var cgFlags: CGEventFlags {
+        var f: CGEventFlags = []
+        if cmd != .none { f.insert(.maskCommand) }
+        if opt != .none { f.insert(.maskAlternate) }
+        if ctrl { f.insert(.maskControl) }
+        if shift { f.insert(.maskShift) }
+        return f
+    }
     func overlaps(_ o: Hotkey) -> Bool {
         func s(_ a: Side, _ b: Side) -> Bool { a == b || (a != .none && b != .none && (a == .any || b == .any)) }
         return key == o.key && ctrl == o.ctrl && shift == o.shift && s(cmd, o.cmd) && s(opt, o.opt)
@@ -75,6 +90,24 @@ struct AppShortcut: Codable {
 
 // Mientras se graba un atajo en la tabla, WindowSwitch deja pasar todas las teclas.
 var shortcutRecording = false
+
+// Atajos de ventanas: solo cambian los modificadores; la tecla es Tab o los números 1–5.
+enum WindowShortcuts {
+    static let defaultSwitcher = Hotkey(key: 48, name: "Tab", cmd: .any, opt: .none, ctrl: false, shift: false)
+    static let defaultMove = Hotkey(key: 18, name: "1–5", cmd: .right, opt: .right, ctrl: false, shift: false)
+    static let defaultDesktop = Hotkey(key: 18, name: "1–5", cmd: .none, opt: .none, ctrl: true, shift: false)
+    static func load(_ key: String) -> Hotkey? { UserDefaults.standard.data(forKey: key).flatMap { try? JSONDecoder().decode(Hotkey.self, from: $0) } }
+    static func save(_ h: Hotkey, _ key: String) { if let d = try? JSONEncoder().encode(h) { UserDefaults.standard.set(d, forKey: key) } }
+    static var switcher = load("switcherHotkey") ?? defaultSwitcher { didSet { save(switcher, "switcherHotkey") } }
+    static var move = load("moveHotkey") ?? defaultMove { didSet { save(move, "moveHotkey") } }
+    // macOS no distingue lados en sus atajos, así que Go to Desktop no los guarda.
+    static var desktop = load("desktopHotkey") ?? defaultDesktop { didSet { save(desktop, "desktopHotkey"); applyDesktop() } }
+    static func applyDesktop() {
+        let mods = desktop.systemModifiers
+        DispatchQueue.global(qos: .userInitiated).async { setupDesktopShortcuts(mods) }
+    }
+    static func digits(_ h: Hotkey) -> [Hotkey] { digitKeys.enumerated().map { var d = h; d.key = $0.element; d.name = "\($0.offset + 1)"; return d } }
+}
 
 final class AppShortcutStore {
     static let shared = AppShortcutStore()
@@ -140,37 +173,41 @@ enum ConflictChecker {
         61: "Select next input source", 64: "Show Spotlight search", 65: "Show Finder search window", 79: "Move left a Space", 81: "Move right a Space",
         184: "Screenshot and recording options"]
 
-    static func builtIns() -> [(Hotkey, String)] {
-        var list: [(Hotkey, String)] = [
-            (Hotkey(key: 48, name: "Tab", cmd: .any, opt: .none, ctrl: false, shift: false), "WindowSwitch: window switcher"),
-            (Hotkey(key: 48, name: "Tab", cmd: .any, opt: .none, ctrl: false, shift: true), "WindowSwitch: window switcher (reverse)")]
-        if UserDefaults.standard.object(forKey: "moveToDesktop") as? Bool ?? true {
-            for (i, key) in digitKeys.enumerated() {
-                list.append((Hotkey(key: key, name: "\(i + 1)", cmd: .right, opt: .right, ctrl: false, shift: false), "WindowSwitch: move window to Desktop \(i + 1)"))
-            }
+    // Atajos propios de WindowSwitch según la configuración actual, menos el que se está editando.
+    static func builtIns(skip: String) -> [(Hotkey, String)] {
+        var list: [(Hotkey, String)] = []
+        if skip != "switcher" {
+            var reverse = WindowShortcuts.switcher; reverse.shift = true
+            list += [(WindowShortcuts.switcher, "WindowSwitch: Switch Windows"), (reverse, "WindowSwitch: Switch Windows (back)")]
+        }
+        if skip != "move", UserDefaults.standard.object(forKey: "moveToDesktop") as? Bool ?? true {
+            list += WindowShortcuts.digits(WindowShortcuts.move).map { ($0, "WindowSwitch: Move Window to Desktop \($0.name)") }
         }
         return list
     }
 
     // Revisa la tabla, WindowSwitch, macOS, atajos globales de otras apps y menús de las apps abiertas.
-    static func check(_ h: Hotkey, skipping index: Int, completion: @escaping ([String]) -> Void) {
+    // skip: "row:N", "switcher", "move" o "desktop" (el atajo que se está editando).
+    static func check(_ keys: [Hotkey], skip: String, completion: @escaping ([String]) -> Void) {
         var found: [String] = []
-        for (i, item) in AppShortcutStore.shared.items.enumerated() where i != index {
-            if let other = item.hotkey, other.overlaps(h) { found.append("WindowSwitch: opens \(item.name)") }
+        for (i, item) in AppShortcutStore.shared.items.enumerated() where skip != "row:\(i)" {
+            if let other = item.hotkey, keys.contains(where: { other.overlaps($0) }) { found.append("WindowSwitch: opens \(item.name)") }
         }
-        for (other, label) in builtIns() where other.overlaps(h) { found.append(label) }
+        for (other, label) in builtIns(skip: skip) where keys.contains(where: { other.overlaps($0) }) { found.append(label) }
         let system = UserDefaults(suiteName: "com.apple.symbolichotkeys")?.dictionary(forKey: "AppleSymbolicHotKeys") ?? [:]
         for (id, value) in system {
-            guard let item = value as? [String: Any], (item["enabled"] as? NSNumber)?.boolValue == true,
+            guard let n = Int(id), !(skip == "desktop" && (118...133).contains(n)), let item = value as? [String: Any], (item["enabled"] as? NSNumber)?.boolValue == true,
                   let params = (item["value"] as? [String: Any])?["parameters"] as? [Int], params.count == 3,
-                  params[1] == Int(h.key), params[2] & 0x1E0000 == h.systemModifiers, let n = Int(id) else { continue }
+                  keys.contains(where: { params[1] == Int($0.key) && params[2] & 0x1E0000 == $0.systemModifiers }) else { continue }
             let name = (118...133).contains(n) ? "Switch to Desktop \(n - 117)" : (systemNames[n] ?? "system shortcut #\(n)")
             found.append("macOS: \(name)")
         }
-        var ref: EventHotKeyRef?
-        let status = RegisterEventHotKey(UInt32(h.key), h.carbonModifiers, EventHotKeyID(signature: 0x57535754, id: 1), GetApplicationEventTarget(), OptionBits(kEventHotKeyExclusive), &ref)
-        if status == OSStatus(eventHotKeyExistsErr) { found.append("Another app has it as a global shortcut") }
-        if let ref = ref { UnregisterEventHotKey(ref) }
+        for h in keys {
+            var ref: EventHotKeyRef?
+            let status = RegisterEventHotKey(UInt32(h.key), h.carbonModifiers, EventHotKeyID(signature: 0x57535754, id: 1), GetApplicationEventTarget(), OptionBits(kEventHotKeyExclusive), &ref)
+            if let ref = ref { UnregisterEventHotKey(ref) }
+            if status == OSStatus(eventHotKeyExistsErr) { found.append("Another app uses \(h.display) as a global shortcut") }
+        }
         let apps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular && !$0.isTerminated && $0.processIdentifier != getpid() }
         DispatchQueue.global(qos: .userInitiated).async {
             var menus: [String] = []
@@ -179,13 +216,13 @@ enum ConflictChecker {
                 AXUIElementSetMessagingTimeout(ax, 0.3)
                 guard let bar = element(attribute(ax, kAXMenuBarAttribute)) else { continue }
                 var budget = 4000
-                for title in menuMatches(bar, h, depth: 6, budget: &budget) { menus.append("\(app.localizedName ?? "App"): \(title)") }
+                for title in menuMatches(bar, keys, depth: 6, budget: &budget) { menus.append("\(app.localizedName ?? "App"): \(title)") }
             }
             DispatchQueue.main.async { completion(found + Array(Set(menus)).sorted()) }
         }
     }
 
-    static func menuMatches(_ node: AXUIElement, _ h: Hotkey, depth: Int, budget: inout Int) -> [String] {
+    static func menuMatches(_ node: AXUIElement, _ keys: [Hotkey], depth: Int, budget: inout Int) -> [String] {
         guard depth > 0, budget > 0, let children = attribute(node, kAXChildrenAttribute) as? [AXUIElement] else { return [] }
         var result: [String] = []
         for child in children {
@@ -195,11 +232,14 @@ enum ConflictChecker {
             let virtualKey = (attribute(child, kAXMenuItemCmdVirtualKeyAttribute) as? NSNumber)?.intValue
             if char != nil || virtualKey != nil {
                 let mods = (attribute(child, kAXMenuItemCmdModifiersAttribute) as? NSNumber)?.intValue ?? 0
-                let sameMods = (mods & 8 == 0) == (h.cmd != .none) && (mods & 1 != 0) == h.shift && (mods & 2 != 0) == (h.opt != .none) && (mods & 4 != 0) == h.ctrl
-                let sameKey = virtualKey.map { Int64($0) == h.key } ?? (char?.uppercased() == h.name.uppercased())
-                if sameMods && sameKey, let title = attribute(child, kAXTitleAttribute) as? String, !title.isEmpty { result.append(title) }
+                let hit = keys.contains { h in
+                    let sameMods = (mods & 8 == 0) == (h.cmd != .none) && (mods & 1 != 0) == h.shift && (mods & 2 != 0) == (h.opt != .none) && (mods & 4 != 0) == h.ctrl
+                    let sameKey = virtualKey.map { Int64($0) == h.key } ?? (char?.uppercased() == h.name.uppercased())
+                    return sameMods && sameKey
+                }
+                if hit, let title = attribute(child, kAXTitleAttribute) as? String, !title.isEmpty { result.append(title) }
             }
-            result += menuMatches(child, h, depth: depth - 1, budget: &budget)
+            result += menuMatches(child, keys, depth: depth - 1, budget: &budget)
         }
         return result
     }
@@ -210,6 +250,9 @@ enum ConflictChecker {
 final class RecorderButton: NSButton {
     var hotkey: Hotkey? { didSet { refresh() } }
     var onRecord: ((Hotkey?) -> Void)?
+    // Ajusta o rechaza lo grabado (nil = tecla no válida: pita y sigue grabando).
+    var accept: (Hotkey) -> Hotkey? = { $0 }
+    var allowsClear = true
     private var recording = false { didSet { shortcutRecording = recording; refresh() } }
     override var acceptsFirstResponder: Bool { true }
     func refresh() { title = recording ? "Type shortcut…" : (hotkey?.display ?? "Record Shortcut") }
@@ -223,28 +266,32 @@ final class RecorderButton: NSButton {
     private func handle(_ event: NSEvent) {
         let plain = event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
         if plain && event.keyCode == 53 { recording = false; return }
-        if plain && (event.keyCode == 51 || event.keyCode == 117) { recording = false; onRecord?(nil); return }
-        guard let h = Hotkey(event: event) else { NSSound.beep(); return }
+        if plain && allowsClear && (event.keyCode == 51 || event.keyCode == 117) { recording = false; onRecord?(nil); return }
+        guard let recorded = Hotkey(event: event), let h = accept(recorded) else { NSSound.beep(); return }
         recording = false
         onRecord?(h)
     }
 }
 
-// MARK: Ventana App Shortcuts
+// MARK: Ventana de atajos
 
 final class ShortcutsWindow: NSObject {
     static let shared = ShortcutsWindow()
     var window: NSWindow?
+    // Anchos de columna, iguales en encabezados y filas.
+    let appColumn: CGFloat = 220, shortcutColumn: CGFloat = 180, modeColumn: CGFloat = 170
 
     func show() {
         if window == nil {
-            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 400), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 500), styleMask: [.titled, .closable], backing: .buffered, defer: false)
             w.title = "WindowSwitch Shortcuts"
             w.isReleasedWhenClosed = false
             window = w
+            rebuild()
+            w.center()
+        } else {
+            rebuild()
         }
-        rebuild()
-        window?.center()
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
     }
@@ -257,76 +304,157 @@ final class ShortcutsWindow: NSObject {
         if let width = width { l.widthAnchor.constraint(equalToConstant: width).isActive = true }
         return l
     }
-    func row(_ views: [NSView]) -> NSStackView {
-        let r = NSStackView(views: views); r.orientation = .horizontal; r.spacing = 12; r.alignment = .centerY; return r
+    func row(_ views: [NSView], spacing: CGFloat = 12) -> NSStackView {
+        let r = NSStackView(views: views); r.orientation = .horizontal; r.spacing = spacing; r.alignment = .centerY; return r
+    }
+    func fixed(_ view: NSView, _ width: CGFloat) -> NSView { view.widthAnchor.constraint(equalToConstant: width).isActive = true; return view }
+    func recorder(_ hotkey: Hotkey?) -> RecorderButton {
+        let r = RecorderButton(title: "", target: nil, action: nil)
+        r.bezelStyle = .rounded
+        r.hotkey = hotkey
+        r.widthAnchor.constraint(equalToConstant: shortcutColumn).isActive = true
+        return r
     }
 
     func rebuild() {
         guard let window = window else { return }
         let stack = NSStackView()
-        stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 10
-        stack.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
+        stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 14
+        stack.translatesAutoresizingMaskIntoConstraints = false
 
-        stack.addArrangedSubview(label("App Shortcuts", bold: true, size: 15))
-        stack.addArrangedSubview(row([label("App", color: .secondaryLabelColor, width: 200), label("Shortcut", color: .secondaryLabelColor, width: 170), label("If Already Open", color: .secondaryLabelColor, width: 170)]))
+        // Sección 1: apps
+        let appsTitle = label("App Shortcuts", bold: true, size: 15)
+        stack.addArrangedSubview(appsTitle)
+        stack.addArrangedSubview(row([label("App", color: .secondaryLabelColor, width: appColumn), label("Shortcut", color: .secondaryLabelColor, width: shortcutColumn), label("If Already Open", color: .secondaryLabelColor, width: modeColumn)]))
         for (index, item) in AppShortcutStore.shared.items.enumerated() {
             let icon = NSImageView(image: NSWorkspace.shared.icon(forFile: item.url.path))
-            icon.widthAnchor.constraint(equalToConstant: 20).isActive = true
-            icon.heightAnchor.constraint(equalToConstant: 20).isActive = true
-            let name = label(item.name, width: 172)
-            let recorder = RecorderButton(title: "", target: nil, action: nil)
-            recorder.bezelStyle = .rounded
-            recorder.hotkey = item.hotkey
-            recorder.widthAnchor.constraint(equalToConstant: 170).isActive = true
-            recorder.onRecord = { [weak self] h in self?.assign(h, to: index) }
+            icon.widthAnchor.constraint(equalToConstant: 22).isActive = true
+            icon.heightAnchor.constraint(equalToConstant: 22).isActive = true
+            let app = fixed(row([icon, label(item.name)], spacing: 8), appColumn)
+            let shortcut = recorder(item.hotkey)
+            shortcut.onRecord = { [weak self] h in self?.assign(h, to: index) }
             let mode = NSPopUpButton(frame: .zero, pullsDown: false)
             mode.addItems(withTitles: ["Bring to Front", "New Window (⌘N)"])
             mode.selectItem(at: item.newWindow ? 1 : 0)
             mode.tag = index; mode.target = self; mode.action = #selector(changeMode(_:))
-            mode.widthAnchor.constraint(equalToConstant: 170).isActive = true
             let remove = NSButton(title: "Remove", target: self, action: #selector(remove(_:)))
             remove.tag = index
-            stack.addArrangedSubview(row([icon, name, recorder, mode, remove]))
+            stack.addArrangedSubview(row([app, shortcut, fixed(mode, modeColumn), remove]))
         }
-        stack.addArrangedSubview(NSButton(title: "Add App…", target: self, action: #selector(add)))
-        stack.addArrangedSubview(label("Click a shortcut and press the new keys. Esc cancels, Delete clears.", size: 11, color: .secondaryLabelColor))
+        let addRow = row([NSButton(title: "Add App…", target: self, action: #selector(add)),
+                          label("Click a shortcut and press the new keys. Esc cancels, Delete clears.", size: 11, color: .secondaryLabelColor)])
+        stack.addArrangedSubview(addRow)
+        stack.setCustomSpacing(8, after: appsTitle)
+        stack.setCustomSpacing(16, after: stack.arrangedSubviews[stack.arrangedSubviews.count - 2])
 
         let line = NSBox(); line.boxType = .separator
         stack.addArrangedSubview(line)
-        line.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -40).isActive = true
+        line.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        stack.setCustomSpacing(28, after: addRow)
+        stack.setCustomSpacing(28, after: line)
 
-        stack.addArrangedSubview(label("Window Shortcuts", bold: true, size: 15))
+        // Sección 2: ventanas
+        let windowsTitle = label("Window Shortcuts", bold: true, size: 15)
+        stack.addArrangedSubview(windowsTitle)
+        stack.setCustomSpacing(8, after: windowsTitle)
+        stack.addArrangedSubview(row([label("Action", color: .secondaryLabelColor, width: appColumn), label("Shortcut", color: .secondaryLabelColor, width: shortcutColumn), label("Notes", color: .secondaryLabelColor)]))
         let moveOn = UserDefaults.standard.object(forKey: "moveToDesktop") as? Bool ?? true
-        let fixed: [(String, String)] = [
-            ("⌘ Tab", "Switch windows (⇧ goes back, Esc cancels)"),
-            ("Right ⌘⌥ 1–5", "Move window to Desktop 1–5, creating it if missing" + (moveOn ? "" : " (off)")),
-            ("⌃ 1–5", "Go to Desktop 1–5 (macOS)")]
-        for (keys, text) in fixed {
-            let k = label(keys, width: 200); k.font = .monospacedSystemFont(ofSize: 12, weight: .medium)
-            stack.addArrangedSubview(row([k, label(text)]))
+        let rows: [(String, String, Hotkey, String)] = [
+            ("Switch Windows", "switcher", WindowShortcuts.switcher, "Hold, press Tab; ⇧ back, Esc cancels"),
+            ("Move Window to Desktop", "move", WindowShortcuts.move, moveOn ? "Creates the desktop if missing" : "Off (turn on in the ⇥ menu)"),
+            ("Go to Desktop", "desktop", WindowShortcuts.desktop, "macOS Switch to Desktop 1–5")]
+        for (title, kind, hotkey, note) in rows {
+            let shortcut = recorder(hotkey)
+            shortcut.allowsClear = false
+            shortcut.accept = { h in ShortcutsWindow.normalize(h, kind) }
+            shortcut.onRecord = { [weak self] h in if let h = h { self?.assignWindow(h, kind) } }
+            stack.addArrangedSubview(row([label(title, width: appColumn), shortcut, label(note, size: 12, color: .secondaryLabelColor)]))
         }
-        stack.addArrangedSubview(label("Turn moving windows on or off in the ⇥ menu bar menu.", size: 11, color: .secondaryLabelColor))
+        let restoreRow = row([NSButton(title: "Restore Defaults", target: self, action: #selector(restoreDefaults)),
+                              label("Click, hold the new modifiers and press Tab or any number 1–5.", size: 11, color: .secondaryLabelColor)])
+        stack.addArrangedSubview(restoreRow)
+        stack.setCustomSpacing(16, after: stack.arrangedSubviews[stack.arrangedSubviews.count - 2])
 
-        window.contentView = stack
-        window.setContentSize(stack.fittingSize)
+        let container = NSView()
+        container.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: container.topAnchor, constant: 24),
+            stack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 28),
+            stack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -28),
+            stack.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -24)])
+        window.contentView = container
+        window.setContentSize(container.fittingSize)
+    }
+
+    // Solo cuentan los modificadores: la tecla debe ser Tab (cambiar ventanas) o un número 1–5.
+    static func normalize(_ h: Hotkey, _ kind: String) -> Hotkey? {
+        var h = h
+        if kind == "switcher" {
+            guard h.key == 48, !h.shift else { return nil }
+            return h
+        }
+        guard digitKeys.contains(h.key) else { return nil }
+        h.key = digitKeys[0]; h.name = "1–5"
+        if kind == "desktop" {
+            if h.cmd != .none { h.cmd = .any }
+            if h.opt != .none { h.opt = .any }
+        }
+        return h
+    }
+
+    func confirm(_ title: String, _ conflicts: [String], _ consequence: String) -> Bool {
+        guard !conflicts.isEmpty else { return true }
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = conflicts.map { "• " + $0 }.joined(separator: "\n") + "\n\n" + consequence
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Use Anyway")
+        return alert.runModal() == .alertSecondButtonReturn
     }
 
     func assign(_ h: Hotkey?, to index: Int) {
         guard AppShortcutStore.shared.items.indices.contains(index) else { return }
         guard let h = h else { AppShortcutStore.shared.items[index].hotkey = nil; rebuild(); return }
-        ConflictChecker.check(h, skipping: index) { [weak self] conflicts in
-            guard AppShortcutStore.shared.items.indices.contains(index) else { return }
-            if !conflicts.isEmpty {
-                let alert = NSAlert()
-                alert.messageText = "\(h.display) is already in use"
-                alert.informativeText = conflicts.map { "• " + $0 }.joined(separator: "\n") + "\n\nIf you use it anyway, this shortcut will open \(AppShortcutStore.shared.items[index].name) instead."
-                alert.addButton(withTitle: "Cancel")
-                alert.addButton(withTitle: "Use Anyway")
-                guard alert.runModal() == .alertSecondButtonReturn else { self?.rebuild(); return }
+        ConflictChecker.check([h], skip: "row:\(index)") { [weak self] conflicts in
+            guard let self = self, AppShortcutStore.shared.items.indices.contains(index) else { return }
+            let name = AppShortcutStore.shared.items[index].name
+            if self.confirm("\(h.display) is already in use", conflicts, "If you use it anyway, this shortcut will open \(name) instead.") {
+                AppShortcutStore.shared.items[index].hotkey = h
             }
-            AppShortcutStore.shared.items[index].hotkey = h
-            self?.rebuild()
+            self.rebuild()
         }
+    }
+
+    func assignWindow(_ h: Hotkey, _ kind: String) {
+        // Mover ventana usa por dentro el atajo de Go to Desktop: no pueden ser iguales.
+        let other = kind == "move" ? WindowShortcuts.desktop : (kind == "desktop" ? WindowShortcuts.move : nil)
+        if let other = other, other.overlaps(h) {
+            let alert = NSAlert()
+            alert.messageText = "\(h.display) can't be used here"
+            alert.informativeText = "Move Window to Desktop and Go to Desktop need different shortcuts."
+            alert.runModal()
+            rebuild(); return
+        }
+        var keys = [h]
+        if kind == "switcher" { var back = h; back.shift = true; keys.append(back) } else { keys = WindowShortcuts.digits(h) }
+        ConflictChecker.check(keys, skip: kind) { [weak self] conflicts in
+            guard let self = self else { return }
+            if self.confirm("\(h.display) is already in use", conflicts, "If you use it anyway, WindowSwitch will use it instead.") {
+                switch kind {
+                case "switcher": WindowShortcuts.switcher = h
+                case "move": WindowShortcuts.move = h
+                default: WindowShortcuts.desktop = h
+                }
+            }
+            self.rebuild()
+        }
+    }
+
+    @objc func restoreDefaults() {
+        WindowShortcuts.switcher = WindowShortcuts.defaultSwitcher
+        WindowShortcuts.move = WindowShortcuts.defaultMove
+        WindowShortcuts.desktop = WindowShortcuts.defaultDesktop
+        rebuild()
     }
     @objc func changeMode(_ sender: NSPopUpButton) {
         guard AppShortcutStore.shared.items.indices.contains(sender.tag) else { return }

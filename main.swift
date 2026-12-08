@@ -32,11 +32,8 @@ func find(_ root: AXUIElement, identifier: String, depth: Int) -> AXUIElement? {
 // Función interna de macOS, solo de lectura: lista los escritorios de cada pantalla. No hay API pública equivalente.
 @_silgen_name("CGSMainConnectionID") func CGSMainConnectionID() -> Int32
 @_silgen_name("CGSCopyManagedDisplaySpaces") func CGSCopyManagedDisplaySpaces(_ cid: Int32) -> CFArray
-// ⌘ y ⌥ derechos (bits de dispositivo de CGEventFlags) más 1…5 de la fila de números.
-let rightCommand: UInt64 = 0x10, rightOption: UInt64 = 0x40
+// Teclas 1…5 de la fila de números. Los modificadores de cada atajo están en WindowShortcuts (AppShortcuts.swift).
 let digitKeys: [Int64] = [18, 19, 20, 21, 23]
-// Atajo que la app configura en macOS para "Switch to Desktop N": Control+N (también sirve para saltar de escritorio a mano).
-let internalModifiers = 262144
 struct Desktops { let count: Int; let current: Int }
 final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var tap: CFMachPort?
@@ -88,7 +85,7 @@ final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self?.enable(prompt: false) }
         }
         enable(prompt: true)
-        if moveEnabled { moveQueue.async { setupDesktopShortcuts() } }
+        if moveEnabled { let mods = WindowShortcuts.desktop.systemModifiers; moveQueue.async { setupDesktopShortcuts(mods) } }
     }
     @objc func showShortcuts() { ShortcutsWindow.shared.show() }
     var swallowedKeys: Set<Int64> = []
@@ -99,7 +96,7 @@ final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func toggleMove(_ item: NSMenuItem) {
         UserDefaults.standard.set(!moveEnabled, forKey: "moveToDesktop")
         item.state = moveEnabled ? .on : .off
-        if moveEnabled { moveQueue.async { setupDesktopShortcuts() } }
+        if moveEnabled { let mods = WindowShortcuts.desktop.systemModifiers; moveQueue.async { setupDesktopShortcuts(mods) } }
     }
     func moveFocusedWindow(to desktop: Int) {
         guard !moving, let app = NSWorkspace.shared.frontmostApplication else { NSSound.beep(); return }
@@ -121,6 +118,7 @@ final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
             spaces = again
         }
         guard let grip = gripPoint(window, frame) else { return false }
+        let desktopFlags = DispatchQueue.main.sync { WindowShortcuts.desktop.cgFlags }
         let original = CGEvent(source: nil)?.location ?? grip
         let source = CGEventSource(stateID: .privateState)
         func mouse(_ type: CGEventType) {
@@ -131,7 +129,7 @@ final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
         mouse(.mouseMoved); mouse(.leftMouseDown); mouse(.leftMouseDragged)
         for down in [true, false] {
             let e = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(digitKeys[desktop - 1]), keyDown: down)
-            e?.flags = [.maskControl]; e?.post(tap: .cghidEventTap)
+            e?.flags = desktopFlags; e?.post(tap: .cghidEventTap)
         }
         usleep(700_000)
         mouse(.leftMouseUp)
@@ -247,8 +245,6 @@ final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if let tap = tap { CGEvent.tapEnable(tap: tap, enable: true) }; cancel(); return Unmanaged.passUnretained(event)
         }
         let key = event.getIntegerValueField(.keyboardEventKeycode)
-        let command = event.flags.contains(.maskCommand)
-        // ⌘ derecho + ⌥ derecho + 1…5: mover la ventana activa a ese escritorio. Con las teclas izquierdas pasa normal a la app.
         if shortcutRecording { return Unmanaged.passUnretained(event) }
         // Atajos de la tabla App Shortcuts: abren la app y la tecla no llega a la app de enfrente.
         if !active && type == .keyDown, let shortcut = AppShortcutStore.shared.match(key, event.flags) {
@@ -257,17 +253,21 @@ final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return nil
         }
         if type == .keyUp, swallowedKeys.remove(key) != nil { return nil }
+        // Mover ventana (por defecto ⌘⌥ derechos + 1…5). Con otras teclas pasa normal a la app.
         if (type == .keyDown || type == .keyUp), moveEnabled, let index = digitKeys.firstIndex(of: key) {
-            let raw = event.flags.rawValue
-            if raw & rightCommand != 0, raw & rightOption != 0, !event.flags.contains(.maskControl), !event.flags.contains(.maskShift) {
+            var move = WindowShortcuts.move; move.key = key
+            if move.matches(key, event.flags) {
                 if type == .keyDown, !active, event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
                     DispatchQueue.main.async { [weak self] in self?.moveFocusedWindow(to: index + 1) }
                 }
                 return nil
             }
         }
-        if type == .keyDown && key == 48 && command && !event.flags.contains(.maskControl) && !event.flags.contains(.maskAlternate) {
-            let reverse = event.flags.contains(.maskShift)
+        // Cambiar ventanas (por defecto ⌘Tab); ⇧ retrocede y soltar el modificador elige.
+        var switcher = WindowShortcuts.switcher
+        let reverse = event.flags.contains(.maskShift)
+        switcher.shift = reverse
+        if type == .keyDown && switcher.matches(key, event.flags) {
             if !active {
                 active = true; entries = []; selected = 0; steps = reverse ? -1 : 1; releasedEarly = false
                 DispatchQueue.main.async { [weak self] in self?.begin() }
@@ -278,7 +278,7 @@ final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return nil
         }
         if active && type == .keyDown && key == 53 { cancel(); return nil }
-        if type == .flagsChanged && active && !command {
+        if type == .flagsChanged && active && !switcher.held(event.flags) {
             if entries.isEmpty { releasedEarly = true } else { commit() }
         }
         return Unmanaged.passUnretained(event)
@@ -380,18 +380,18 @@ final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 }
-// Activa "Switch to Desktop 1…5" con Control+N si no está ya así, y lo aplica sin cerrar sesión.
-func setupDesktopShortcuts() {
+// Activa "Switch to Desktop 1…5" con los modificadores de Go to Desktop (por defecto Control+N) si no está ya así, y lo aplica sin cerrar sesión.
+func setupDesktopShortcuts(_ modifiers: Int) {
     let current = UserDefaults(suiteName: "com.apple.symbolichotkeys")?.dictionary(forKey: "AppleSymbolicHotKeys") ?? [:]
     let pending = (1...5).filter { n in
         guard let item = current[String(117 + n)] as? [String: Any], (item["enabled"] as? NSNumber)?.boolValue == true,
               let params = (item["value"] as? [String: Any])?["parameters"] as? [Int] else { return true }
-        return params != [48 + n, Int(digitKeys[n - 1]), internalModifiers]
+        return params != [48 + n, Int(digitKeys[n - 1]), modifiers]
     }
     guard !pending.isEmpty else { return }
     var arguments = ["write", "com.apple.symbolichotkeys", "AppleSymbolicHotKeys", "-dict-add"]
     for n in pending {
-        arguments += [String(117 + n), "<dict><key>enabled</key><true/><key>value</key><dict><key>parameters</key><array><integer>\(48 + n)</integer><integer>\(digitKeys[n - 1])</integer><integer>\(internalModifiers)</integer></array><key>type</key><string>standard</string></dict></dict>"]
+        arguments += [String(117 + n), "<dict><key>enabled</key><true/><key>value</key><dict><key>parameters</key><array><integer>\(48 + n)</integer><integer>\(digitKeys[n - 1])</integer><integer>\(modifiers)</integer></array><key>type</key><string>standard</string></dict></dict>"]
     }
     for (tool, args) in [("/usr/bin/defaults", arguments), ("/System/Library/PrivateFrameworks/SystemAdministration.framework/Resources/activateSettings", ["-u"])] {
         let process = Process(); process.executableURL = URL(fileURLWithPath: tool); process.arguments = args

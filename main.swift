@@ -182,20 +182,29 @@ final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return ok
     }
     // Punto de la barra de título donde "agarrar" la ventana: zona vacía, nunca un botón, pestaña o campo de texto.
+    // Solo busca en el hueco a la derecha de los botones rojo/amarillo/verde (ahí no hay pestañas en Chrome,
+    // VS Code, Obsidian, Finder ni Ghostty). Nunca botones, pestañas, campos ni el icono de carpeta. Sin hueco seguro: nil.
     func gripPoint(_ window: AXUIElement, _ frame: CGRect) -> CGPoint? {
-        var candidates: [CGPoint] = []
+        var pid: pid_t = 0
+        AXUIElementGetPid(window, &pid)
+        let start: CGPoint
         if let zoom = element(attribute(window, kAXZoomButtonAttribute)).flatMap(frameOf), zoom.width > 0 {
-            candidates += [CGPoint(x: zoom.maxX + 6, y: zoom.midY), CGPoint(x: frame.midX, y: zoom.midY)]
+            start = CGPoint(x: zoom.maxX + 2, y: zoom.midY)
+        } else {
+            start = CGPoint(x: frame.minX + 70, y: frame.minY + 12)
         }
-        candidates += [CGPoint(x: frame.minX + 90, y: frame.minY + 12), CGPoint(x: frame.midX, y: frame.minY + 12)]
-        let blocked: Set<String> = ["AXButton", "AXRadioButton", "AXCheckBox", "AXTextField", "AXTextArea", "AXPopUpButton", "AXMenuButton", "AXComboBox", "AXSearchField", "AXTabGroup", "AXLink", "AXSlider"]
+        let blocked: Set<String> = ["AXButton", "AXRadioButton", "AXCheckBox", "AXTextField", "AXTextArea", "AXPopUpButton", "AXMenuButton", "AXComboBox",
+                                    "AXSearchField", "AXTabGroup", "AXLink", "AXSlider", "AXImage", "AXScrollArea", "AXIncrementor", "AXDisclosureTriangle"]
         let system = AXUIElementCreateSystemWide()
-        for point in candidates where frame.contains(point) {
+        for offset in stride(from: 0.0, through: 30.0, by: 2.0) {
+            let point = CGPoint(x: start.x + offset, y: start.y)
+            guard frame.contains(point) else { continue }
             var hit: AXUIElement?
             guard AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &hit) == .success, let hit = hit else { continue }
+            var hitPid: pid_t = 0
+            AXUIElementGetPid(hit, &hitPid)
             let role = attribute(hit, kAXRoleAttribute) as? String ?? ""
-            let owner = CFEqual(hit, window) ? window : element(attribute(hit, kAXWindowAttribute))
-            if let owner = owner, CFEqual(owner, window), !blocked.contains(role) { return point }
+            if hitPid == pid, !blocked.contains(role) { return point }
         }
         return nil
     }

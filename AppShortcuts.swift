@@ -146,48 +146,77 @@ enum AppLauncher {
     static func launch(_ shortcut: AppShortcut) {
         let desktopFlags = WindowShortcuts.desktop.cgFlags
         DispatchQueue.global(qos: .userInitiated).async {
-            var hasWindows = false
             var origin: Int?
             if let app = NSRunningApplication.runningApplications(withBundleIdentifier: shortcut.bundleID).first {
-                let windows = SpaceJumper.windows(of: app.processIdentifier)
-                if shortcut.newWindow { hasWindows = !windows.isEmpty } else { origin = SpaceJumper.jump(to: windows, flags: desktopFlags) }
+                // New Window con la app abierta: pulsa su comando ⌘N del menú sin activarla, así la ventana nace aquí
+                // y macOS no te lleva al escritorio donde están sus otras ventanas.
+                if shortcut.newWindow, newWindowFromMenu(app) { return }
+                if !shortcut.newWindow { origin = SpaceJumper.jump(to: SpaceJumper.windows(of: app.processIdentifier), flags: desktopFlags) }
+            }
+            if let origin = origin, let app = NSRunningApplication.runningApplications(withBundleIdentifier: shortcut.bundleID).first {
+                bringBack(app, to: origin, flags: desktopFlags)
+                return
             }
             let config = NSWorkspace.OpenConfiguration()
             config.activates = true
-            NSWorkspace.shared.openApplication(at: shortcut.url, configuration: config) { app, _ in
-                if let origin = origin, let app = app {
-                    DispatchQueue.global(qos: .userInitiated).async { bringBack(app, to: origin) }
-                    return
-                }
-                guard hasWindows, let app = app else { return }
-                for _ in 0..<20 {
-                    if NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier { break }
-                    usleep(25_000)
-                }
-                guard NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier else { return }
-                let source = CGEventSource(stateID: .privateState)
-                for down in [true, false] {
-                    let e = CGEvent(keyboardEventSource: source, virtualKey: 45, keyDown: down)
-                    e?.flags = .maskCommand; e?.post(tap: .cghidEventTap)
-                }
-            }
+            NSWorkspace.shared.openApplication(at: shortcut.url, configuration: config) { _, _ in }
         }
     }
-    // Ya en el escritorio de la app: enfoca su ventana y la lleva al escritorio de origen.
-    static func bringBack(_ app: NSRunningApplication, to origin: Int) {
+    // Busca en el menú de la app el comando con ⌘N (por ejemplo File → New Window) y lo pulsa; luego trae la app al frente.
+    static func newWindowFromMenu(_ app: NSRunningApplication) -> Bool {
+        let ax = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(ax, 0.5)
+        guard let bar = element(attribute(ax, kAXMenuBarAttribute)), let item = findCommandN(bar, depth: 4) else { return false }
+        let before = Set(SpaceJumper.windows(of: app.processIdentifier).map { $0.id })
+        guard AXUIElementPerformAction(item, kAXPressAction as CFString) == .success else { return false }
+        for _ in 0..<30 {
+            if SpaceJumper.windows(of: app.processIdentifier).contains(where: { $0.onscreen && !before.contains($0.id) }) { break }
+            usleep(30_000)
+        }
         for _ in 0..<20 {
             if NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier { break }
             DispatchQueue.main.sync { _ = app.activate(options: []) }
             usleep(50_000)
         }
+        return true
+    }
+    static func findCommandN(_ node: AXUIElement, depth: Int) -> AXUIElement? {
+        guard depth > 0, let children = attribute(node, kAXChildrenAttribute) as? [AXUIElement] else { return nil }
+        for child in children {
+            if (attribute(child, kAXMenuItemCmdCharAttribute) as? String)?.uppercased() == "N",
+               ((attribute(child, kAXMenuItemCmdModifiersAttribute) as? NSNumber)?.intValue ?? 0) == 0,
+               (attribute(child, kAXEnabledAttribute) as? Bool) != false { return child }
+            if let found = findCommandN(child, depth: depth - 1) { return found }
+        }
+        return nil
+    }
+    // Ya en el escritorio de la app: la activa, espera a que macOS termine, agarra su ventana y vuelve con ella.
+    // Al final comprueba que quedaste en el escritorio de origen; si no, vuelve ahí y trae la app al frente.
+    static func bringBack(_ app: NSRunningApplication, to origin: Int, flags: CGEventFlags) {
+        func activate() {
+            for _ in 0..<20 {
+                if NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier { break }
+                DispatchQueue.main.sync { _ = app.activate(options: []) }
+                usleep(50_000)
+            }
+        }
+        activate()
+        usleep(300_000)
         let ax = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(ax, 0.5)
-        guard let window = (attribute(ax, kAXWindowsAttribute) as? [AXUIElement])?.first else { return }
-        AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
-        AXUIElementSetAttributeValue(ax, kAXFocusedWindowAttribute as CFString, window)
-        AXUIElementPerformAction(window, kAXRaiseAction as CFString)
-        usleep(150_000)
-        if !delegate.performMove(app: app, desktop: origin) { DispatchQueue.main.async { NSSound.beep() } }
+        if let window = (attribute(ax, kAXWindowsAttribute) as? [AXUIElement])?.first {
+            AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
+            AXUIElementSetAttributeValue(ax, kAXFocusedWindowAttribute as CFString, window)
+            AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+            usleep(150_000)
+            if !delegate.performMove(app: app, desktop: origin) { DispatchQueue.main.async { NSSound.beep() } }
+        }
+        usleep(400_000)
+        if SpaceJumper.currentDesktop() != origin {
+            SpaceJumper.go(to: origin, flags: flags)
+            usleep(450_000)
+        }
+        activate()
     }
 }
 
@@ -219,13 +248,24 @@ enum SpaceJumper {
         }
         guard let target = windows.lazy.compactMap({ $0.space }).first(where: { !current.contains($0) && (index[$0] ?? 99) < digitKeys.count }),
               let i = index[target], let from = current.compactMap({ index[$0] }).first(where: { $0 < digitKeys.count }) else { return nil }
-        let source = CGEventSource(stateID: .privateState)
-        for down in [true, false] {
-            let e = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(digitKeys[i]), keyDown: down)
-            e?.flags = flags; e?.post(tap: .cghidEventTap)
-        }
+        go(to: i + 1, flags: flags)
         usleep(450_000)
         return from + 1
+    }
+    // Presiona el atajo Go to Desktop N.
+    static func go(to desktop: Int, flags: CGEventFlags) {
+        let source = CGEventSource(stateID: .privateState)
+        for down in [true, false] {
+            let e = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(digitKeys[desktop - 1]), keyDown: down)
+            e?.flags = flags; e?.post(tap: .cghidEventTap)
+        }
+    }
+    // Número del escritorio actual (1, 2…) de la pantalla principal.
+    static func currentDesktop() -> Int? {
+        guard let display = (CGSCopyManagedDisplaySpaces(CGSMainConnectionID()) as? [[String: Any]])?.first else { return nil }
+        let normal = (display["Spaces"] as? [[String: Any]] ?? []).filter { ($0["type"] as? Int) == 0 }.compactMap { $0["ManagedSpaceID"] as? Int }
+        let current = (display["Current Space"] as? [String: Any])?["ManagedSpaceID"] as? Int
+        return normal.firstIndex { $0 == current }.map { $0 + 1 }
     }
 }
 

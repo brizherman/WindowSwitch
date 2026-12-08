@@ -150,7 +150,13 @@ enum AppLauncher {
             if let app = NSRunningApplication.runningApplications(withBundleIdentifier: shortcut.bundleID).first {
                 // New Window con la app abierta: pulsa su comando ⌘N del menú sin activarla, así la ventana nace aquí
                 // y macOS no te lleva al escritorio donde están sus otras ventanas.
-                if shortcut.newWindow, newWindowFromMenu(app) { return }
+                if shortcut.newWindow {
+                    switch newWindowFromMenu(app) {
+                    case .created: return
+                    case .ignored: newWindowElsewhere(app, flags: desktopFlags); return
+                    case .noMenu: break
+                    }
+                }
                 if !shortcut.newWindow { origin = SpaceJumper.jump(to: SpaceJumper.windows(of: app.processIdentifier), flags: desktopFlags) }
             }
             if let origin = origin, let app = NSRunningApplication.runningApplications(withBundleIdentifier: shortcut.bundleID).first {
@@ -162,27 +168,58 @@ enum AppLauncher {
             NSWorkspace.shared.openApplication(at: shortcut.url, configuration: config) { _, _ in }
         }
     }
-    // Busca en el menú de la app el comando con ⌘N (por ejemplo File → New Window) y lo pulsa; luego trae la app al frente.
-    static func newWindowFromMenu(_ app: NSRunningApplication) -> Bool {
+    enum MenuResult { case created, ignored, noMenu }
+    // Comando de menú que abre una ventana: por nombre en apps donde ⌘N no lo hace, si no el de ⌘N.
+    static func newWindowItem(_ app: NSRunningApplication) -> AXUIElement? {
         let ax = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(ax, 0.5)
-        guard let bar = element(attribute(ax, kAXMenuBarAttribute)) else { return false }
-        // Apps donde ⌘N no abre una ventana: se usa el comando de menú por su nombre.
+        guard let bar = element(attribute(ax, kAXMenuBarAttribute)) else { return nil }
         let byTitle: [String: String] = ["md.obsidian": "New Window"]
-        let found = byTitle[app.bundleIdentifier ?? ""].flatMap { findTitled(bar, $0, depth: 4) } ?? findCommandN(bar, depth: 4)
-        guard let item = found else { return false }
+        return byTitle[app.bundleIdentifier ?? ""].flatMap { findTitled(bar, $0, depth: 4) } ?? findCommandN(bar, depth: 4)
+    }
+    // Pulsa el comando y espera la ventana nueva. Devuelve false si no apareció ninguna.
+    static func pressAndWait(_ item: AXUIElement, _ app: NSRunningApplication, tries: Int) -> Bool {
         let before = Set(SpaceJumper.windows(of: app.processIdentifier).map { $0.id })
         guard AXUIElementPerformAction(item, kAXPressAction as CFString) == .success else { return false }
-        for _ in 0..<30 {
-            if SpaceJumper.windows(of: app.processIdentifier).contains(where: { $0.onscreen && !before.contains($0.id) }) { break }
+        for _ in 0..<tries {
+            if SpaceJumper.windows(of: app.processIdentifier).contains(where: { $0.onscreen && !before.contains($0.id) }) { return true }
             usleep(30_000)
         }
+        return false
+    }
+    static func activate(_ app: NSRunningApplication) {
         for _ in 0..<20 {
             if NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier { break }
             DispatchQueue.main.sync { _ = app.activate(options: []) }
             usleep(50_000)
         }
-        return true
+    }
+    // Pulsa el comando sin activar la app, así la ventana nace aquí y macOS no te lleva a otro escritorio.
+    // Si la app lo ignora (Obsidian lo hace estando en segundo plano), no la activa: devuelve .ignored.
+    static func newWindowFromMenu(_ app: NSRunningApplication) -> MenuResult {
+        guard let item = newWindowItem(app) else { return .noMenu }
+        guard pressAndWait(item, app, tries: 17) else { return .ignored }
+        activate(app)
+        return .created
+    }
+    // Plan B: ir al escritorio de la app, pulsar el comando ahí (al frente sí funciona) y volver con la ventana nueva.
+    static func newWindowElsewhere(_ app: NSRunningApplication, flags: CGEventFlags) {
+        func fail(_ origin: Int?) {
+            if let origin = origin, SpaceJumper.currentDesktop() != origin { SpaceJumper.go(to: origin, flags: flags); usleep(450_000) }
+            DispatchQueue.main.async { NSSound.beep() }
+        }
+        guard let origin = SpaceJumper.jump(to: SpaceJumper.windows(of: app.processIdentifier), flags: flags) else { fail(nil); return }
+        activate(app)
+        usleep(300_000)
+        guard let item = newWindowItem(app), pressAndWait(item, app, tries: 50) else { fail(origin); return }
+        usleep(250_000)
+        let ax = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(ax, 0.5)
+        if let window = element(attribute(ax, kAXFocusedWindowAttribute)) { AXUIElementPerformAction(window, kAXRaiseAction as CFString) }
+        if !delegate.performMove(app: app, desktop: origin) { fail(origin); return }
+        usleep(400_000)
+        if SpaceJumper.currentDesktop() != origin { SpaceJumper.go(to: origin, flags: flags); usleep(450_000) }
+        activate(app)
     }
     static func findTitled(_ node: AXUIElement, _ title: String, depth: Int) -> AXUIElement? {
         guard depth > 0, let children = attribute(node, kAXChildrenAttribute) as? [AXUIElement] else { return nil }

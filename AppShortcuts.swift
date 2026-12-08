@@ -166,7 +166,11 @@ enum AppLauncher {
     static func newWindowFromMenu(_ app: NSRunningApplication) -> Bool {
         let ax = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(ax, 0.5)
-        guard let bar = element(attribute(ax, kAXMenuBarAttribute)), let item = findCommandN(bar, depth: 4) else { return false }
+        guard let bar = element(attribute(ax, kAXMenuBarAttribute)) else { return false }
+        // Apps donde ⌘N no abre una ventana: se usa el comando de menú por su nombre.
+        let byTitle: [String: String] = ["md.obsidian": "New Window"]
+        let found = byTitle[app.bundleIdentifier ?? ""].flatMap { findTitled(bar, $0, depth: 4) } ?? findCommandN(bar, depth: 4)
+        guard let item = found else { return false }
         let before = Set(SpaceJumper.windows(of: app.processIdentifier).map { $0.id })
         guard AXUIElementPerformAction(item, kAXPressAction as CFString) == .success else { return false }
         for _ in 0..<30 {
@@ -179,6 +183,14 @@ enum AppLauncher {
             usleep(50_000)
         }
         return true
+    }
+    static func findTitled(_ node: AXUIElement, _ title: String, depth: Int) -> AXUIElement? {
+        guard depth > 0, let children = attribute(node, kAXChildrenAttribute) as? [AXUIElement] else { return nil }
+        for child in children {
+            if attribute(child, kAXTitleAttribute) as? String == title, (attribute(child, kAXEnabledAttribute) as? Bool) != false { return child }
+            if let found = findTitled(child, title, depth: depth - 1) { return found }
+        }
+        return nil
     }
     static func findCommandN(_ node: AXUIElement, depth: Int) -> AXUIElement? {
         guard depth > 0, let children = attribute(node, kAXChildrenAttribute) as? [AXUIElement] else { return nil }

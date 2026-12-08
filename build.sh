@@ -11,7 +11,10 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict><key>CFBundleExecutable</key><string>WindowSwitch</string><key>CFBundleIconFile</key><string>AppIcon</string><key>CFBundleIdentifier</key><string>local.windowswitch.native</string><key>CFBundleName</key><string>WindowSwitch</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleVersion</key><string>1</string><key>CFBundleShortVersionString</key><string>0.1</string><key>LSUIElement</key><true/><key>NSHighResolutionCapable</key><true/></dict></plist>
 PLIST
-codesign --force --sign "WindowSwitch Local" "$APP"
+# Usa el certificado local si existe (mantiene los permisos de Accessibility); si no, firma ad hoc.
+IDENTITY="-"
+if security find-identity -v -p codesigning 2>/dev/null | grep -q '"WindowSwitch Local"'; then IDENTITY="WindowSwitch Local"; fi
+codesign --force --sign "$IDENTITY" "$APP"
 mkdir -p build/dmg-root
 cp -R "$APP" build/dmg-root/
 ln -sfn /Applications build/dmg-root/Applications

@@ -74,6 +74,16 @@ final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
         tile.target = self
         tile.state = Tiler.shared.enabled ? .on : .off
         menu.addItem(tile)
+        let marginItem = NSMenuItem(title: "Tile Margin", action: nil, keyEquivalent: "")
+        let marginMenu = NSMenu()
+        for value in Tiler.margins {
+            let item = NSMenuItem(title: "\(value) pt", action: #selector(setMargin(_:)), keyEquivalent: "")
+            item.target = self; item.tag = value
+            item.state = Int(Tiler.gap) == value ? .on : .off
+            marginMenu.addItem(item)
+        }
+        marginItem.submenu = marginMenu
+        menu.addItem(marginItem)
         let shortcuts = NSMenuItem(title: "App Shortcuts…", action: #selector(showShortcuts), keyEquivalent: "")
         shortcuts.target = self
         menu.addItem(shortcuts)
@@ -99,6 +109,11 @@ final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
         UserDefaults.standard.set(!Tiler.shared.enabled, forKey: "tileWindows")
         item.state = Tiler.shared.enabled ? .on : .off
         if Tiler.shared.enabled { Tiler.shared.start() } else { Tiler.shared.stop() }
+    }
+    @objc func setMargin(_ item: NSMenuItem) {
+        UserDefaults.standard.set(item.tag, forKey: "tileMargin")
+        item.menu?.items.forEach { $0.state = $0.tag == item.tag ? .on : .off }
+        Tiler.shared.schedule(0)
     }
     var swallowedKeys: Set<Int64> = []
     // MARK: Mover ventana a otro escritorio

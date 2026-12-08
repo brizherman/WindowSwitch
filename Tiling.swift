@@ -8,7 +8,9 @@ import ApplicationServices
 // todo con margen. Sin polling: solo reacciona a avisos de macOS (ventana creada/cerrada/minimizada, cambio de escritorio).
 final class Tiler {
     static let shared = Tiler()
-    static let gap: CGFloat = 10
+    static let margins = [0, 5, 10]
+    // Se lee al reacomodar, así que un cambio en el menú se aplica al instante.
+    static var gap: CGFloat { CGFloat(UserDefaults.standard.object(forKey: "tileMargin") as? Int ?? 10) }
     var enabled: Bool { UserDefaults.standard.object(forKey: "tileWindows") as? Bool ?? true }
 
     // Solo en main.

@@ -32,6 +32,8 @@ func find(_ root: AXUIElement, identifier: String, depth: Int) -> AXUIElement? {
 // Función interna de macOS, solo de lectura: lista los escritorios de cada pantalla. No hay API pública equivalente.
 @_silgen_name("CGSMainConnectionID") func CGSMainConnectionID() -> Int32
 @_silgen_name("CGSCopyManagedDisplaySpaces") func CGSCopyManagedDisplaySpaces(_ cid: Int32) -> CFArray
+// También de solo lectura: en qué escritorio está cada ventana.
+@_silgen_name("CGSCopySpacesForWindows") func CGSCopySpacesForWindows(_ cid: Int32, _ mask: Int32, _ wids: CFArray) -> CFArray
 // Teclas 1…5 de la fila de números. Los modificadores de cada atajo están en WindowShortcuts (AppShortcuts.swift).
 let digitKeys: [Int64] = [18, 19, 20, 21, 23]
 struct Desktops { let count: Int; let current: Int }
@@ -245,7 +247,17 @@ final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if let tap = tap { CGEvent.tapEnable(tap: tap, enable: true) }; cancel(); return Unmanaged.passUnretained(event)
         }
         let key = event.getIntegerValueField(.keyboardEventKeycode)
-        if shortcutRecording { return Unmanaged.passUnretained(event) }
+        // Grabando un atajo en la ventana de atajos: las teclas van al botón y no llegan a macOS ni a otras apps.
+        if shortcutRecording {
+            if type == .keyDown || type == .flagsChanged {
+                let down = type == .keyDown, code = UInt16(key)
+                let ns = NSEvent(cgEvent: event)
+                let flags = ns?.modifierFlags ?? [], chars = down ? ns?.charactersIgnoringModifiers : nil
+                DispatchQueue.main.async { activeRecorder?.capture(keyDown: down, keyCode: code, flags: flags, characters: chars) }
+                if down { return nil }
+            }
+            return Unmanaged.passUnretained(event)
+        }
         // Atajos de la tabla App Shortcuts: abren la app y la tecla no llega a la app de enfrente.
         if !active && type == .keyDown, let shortcut = AppShortcutStore.shared.match(key, event.flags) {
             swallowedKeys.insert(key)

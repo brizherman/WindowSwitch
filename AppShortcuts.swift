@@ -26,10 +26,10 @@ struct Hotkey: Codable, Equatable {
     init(key: Int64, name: String, cmd: Side, opt: Side, ctrl: Bool, shift: Bool) {
         self.key = key; self.name = name; self.cmd = cmd; self.opt = opt; self.ctrl = ctrl; self.shift = shift
     }
-    init?(event: NSEvent) {
-        let raw = UInt64(event.modifierFlags.rawValue), f = event.modifierFlags
-        let key = Int64(event.keyCode)
-        let name = Hotkey.specialNames[key] ?? (event.charactersIgnoringModifiers ?? "").uppercased()
+    init?(keyCode: UInt16, flags f: NSEvent.ModifierFlags, characters: String?) {
+        let raw = UInt64(f.rawValue)
+        let key = Int64(keyCode)
+        let name = Hotkey.specialNames[key] ?? (characters ?? "").uppercased()
         guard !name.isEmpty else { return nil }
         self.init(key: key, name: name,
                   cmd: Hotkey.side(raw, f.contains(.command), left: 0x08, right: 0x10),
@@ -63,17 +63,22 @@ struct Hotkey: Codable, Equatable {
         func s(_ a: Side, _ b: Side) -> Bool { a == b || (a != .none && b != .none && (a == .any || b == .any)) }
         return key == o.key && ctrl == o.ctrl && shift == o.shift && s(cmd, o.cmd) && s(opt, o.opt)
     }
-    var display: String {
+    // Ejemplo: "Right ⌘ + ⌥ + B", "⌃ + 1–5". Si los lados se mezclan: "R⌘ + L⌥ + B".
+    var modifierText: String {
         let sides = [cmd, opt].filter { $0 != .none }
         let prefix = !sides.isEmpty && sides.allSatisfy({ $0 == .right }) ? "Right " : (!sides.isEmpty && sides.allSatisfy({ $0 == .left }) ? "Left " : "")
-        func mark(_ s: Side, _ glyph: String) -> String {
-            if s == .none { return "" }
-            if prefix.isEmpty && s == .right { return "R" + glyph }
-            if prefix.isEmpty && s == .left { return "L" + glyph }
-            return glyph
+        func mark(_ s: Side, _ glyph: String) -> String? {
+            switch s {
+            case .none: return nil
+            case .right: return prefix.isEmpty ? "R" + glyph : glyph
+            case .left: return prefix.isEmpty ? "L" + glyph : glyph
+            case .any: return glyph
+            }
         }
-        return prefix + (ctrl ? "⌃" : "") + (shift ? "⇧" : "") + mark(cmd, "⌘") + mark(opt, "⌥") + " " + name
+        let parts = [ctrl ? "⌃" : nil, shift ? "⇧" : nil, mark(cmd, "⌘"), mark(opt, "⌥")].compactMap { $0 }
+        return prefix + parts.joined(separator: " + ")
     }
+    var display: String { modifierText.isEmpty ? name : modifierText + " + " + name }
     // Modificadores en el formato de Carbon y de las preferencias de macOS (sin distinguir lado).
     var carbonModifiers: UInt32 { (cmd != .none ? UInt32(cmdKey) : 0) | (opt != .none ? UInt32(optionKey) : 0) | (ctrl ? UInt32(controlKey) : 0) | (shift ? UInt32(shiftKey) : 0) }
     var systemModifiers: Int { (shift ? 0x20000 : 0) | (ctrl ? 0x40000 : 0) | (opt != .none ? 0x80000 : 0) | (cmd != .none ? 0x100000 : 0) }
@@ -136,17 +141,27 @@ final class AppShortcutStore {
 enum AppLauncher {
     // Bring to Front: abre la app o la trae al frente (si no tiene ventanas, macOS le pide una).
     // New Window: si ya tiene ventanas, además presiona ⌘N.
+    // Bring to Front con la app solo en otro escritorio: primero salta a ese escritorio (Go to Desktop).
     static func launch(_ shortcut: AppShortcut) {
+        let desktopFlags = WindowShortcuts.desktop.cgFlags
         DispatchQueue.global(qos: .userInitiated).async {
-            var hasWindows = false
-            if shortcut.newWindow, let app = NSRunningApplication.runningApplications(withBundleIdentifier: shortcut.bundleID).first {
-                let ax = AXUIElementCreateApplication(app.processIdentifier)
-                AXUIElementSetMessagingTimeout(ax, 0.3)
-                hasWindows = !((attribute(ax, kAXWindowsAttribute) as? [AXUIElement]) ?? []).isEmpty
+            var hasWindows = false, jumped = false
+            if let app = NSRunningApplication.runningApplications(withBundleIdentifier: shortcut.bundleID).first {
+                let windows = SpaceJumper.windows(of: app.processIdentifier)
+                if shortcut.newWindow { hasWindows = !windows.isEmpty } else { jumped = SpaceJumper.jump(to: windows, flags: desktopFlags) }
             }
             let config = NSWorkspace.OpenConfiguration()
             config.activates = true
             NSWorkspace.shared.openApplication(at: shortcut.url, configuration: config) { app, _ in
+                if jumped, let app = app {
+                    let ax = AXUIElementCreateApplication(app.processIdentifier)
+                    AXUIElementSetMessagingTimeout(ax, 0.5)
+                    if let first = (attribute(ax, kAXWindowsAttribute) as? [AXUIElement])?.first {
+                        AXUIElementSetAttributeValue(first, kAXMainAttribute as CFString, kCFBooleanTrue)
+                        AXUIElementPerformAction(first, kAXRaiseAction as CFString)
+                    }
+                    app.activate(options: [])
+                }
                 guard hasWindows, let app = app else { return }
                 for _ in 0..<20 {
                     if NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier { break }
@@ -160,6 +175,43 @@ enum AppLauncher {
                 }
             }
         }
+    }
+}
+
+// MARK: Escritorios de las ventanas
+
+enum SpaceJumper {
+    struct AppWindow { let id: Int; let onscreen: Bool; let space: Int? }
+    // Ventanas normales de la app (no paneles ni barras finas), de adelante hacia atrás, con su escritorio.
+    static func windows(of pid: pid_t) -> [AppWindow] {
+        let list = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        return list.compactMap { w in
+            guard (w[kCGWindowOwnerPID as String] as? Int) == Int(pid), (w[kCGWindowLayer as String] as? Int) == 0,
+                  let id = w[kCGWindowNumber as String] as? Int, (w[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+                  let b = w[kCGWindowBounds as String] as? [String: Any], (b["Width"] as? Double ?? 0) >= 100, (b["Height"] as? Double ?? 0) >= 100 else { return nil }
+            let spaces = CGSCopySpacesForWindows(CGSMainConnectionID(), 7, [id] as CFArray) as? [Int] ?? []
+            return AppWindow(id: id, onscreen: (w[kCGWindowIsOnscreen as String] as? Bool) ?? false, space: spaces.first)
+        }
+    }
+    // Si la app no tiene ventanas visibles aquí pero sí en otro escritorio (1–5), salta ahí. Devuelve true si saltó.
+    static func jump(to windows: [AppWindow], flags: CGEventFlags) -> Bool {
+        if windows.contains(where: { $0.onscreen }) { return false }
+        guard let displays = CGSCopyManagedDisplaySpaces(CGSMainConnectionID()) as? [[String: Any]] else { return false }
+        var index: [Int: Int] = [:], current: Set<Int> = []
+        for display in displays {
+            let normal = (display["Spaces"] as? [[String: Any]] ?? []).filter { ($0["type"] as? Int) == 0 }.compactMap { $0["ManagedSpaceID"] as? Int }
+            for (i, id) in normal.enumerated() { index[id] = i }
+            if let c = (display["Current Space"] as? [String: Any])?["ManagedSpaceID"] as? Int { current.insert(c) }
+        }
+        guard let target = windows.lazy.compactMap({ $0.space }).first(where: { !current.contains($0) && (index[$0] ?? 99) < digitKeys.count }),
+              let i = index[target] else { return false }
+        let source = CGEventSource(stateID: .privateState)
+        for down in [true, false] {
+            let e = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(digitKeys[i]), keyDown: down)
+            e?.flags = flags; e?.post(tap: .cghidEventTap)
+        }
+        usleep(450_000)
+        return true
     }
 }
 
@@ -253,25 +305,47 @@ final class RecorderButton: NSButton {
     // Ajusta o rechaza lo grabado (nil = tecla no válida: pita y sigue grabando).
     var accept: (Hotkey) -> Hotkey? = { $0 }
     var allowsClear = true
-    private var recording = false { didSet { shortcutRecording = recording; refresh() } }
+    // Qué falta cuando la tecla no sirve (por ejemplo "Press 1–5").
+    var hint = "Add ⌘, ⌥ or ⌃"
+    private var recording = false {
+        didSet {
+            shortcutRecording = recording
+            if recording { activeRecorder = self } else if activeRecorder === self { activeRecorder = nil }
+            refresh()
+        }
+    }
     override var acceptsFirstResponder: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     func refresh() { title = recording ? "Type shortcut…" : (hotkey?.display ?? "Record Shortcut") }
     override func mouseDown(with event: NSEvent) { recording = true; window?.makeFirstResponder(self) }
     override func resignFirstResponder() -> Bool { recording = false; return super.resignFirstResponder() }
-    override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        guard recording, event.type == .keyDown else { return super.performKeyEquivalent(with: event) }
-        handle(event); return true
+    // Si la ventana deja de estar al frente, deja de grabar (si no, se tragaría las teclas de otras apps).
+    override func viewDidMoveToWindow() {
+        NotificationCenter.default.removeObserver(self)
+        if let w = window { NotificationCenter.default.addObserver(self, selector: #selector(stop), name: NSWindow.didResignKeyNotification, object: w) }
     }
-    override func keyDown(with event: NSEvent) { if recording { handle(event) } else { super.keyDown(with: event) } }
-    private func handle(_ event: NSEvent) {
-        let plain = event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
-        if plain && event.keyCode == 53 { recording = false; return }
-        if plain && allowsClear && (event.keyCode == 51 || event.keyCode == 117) { recording = false; onRecord?(nil); return }
-        guard let recorded = Hotkey(event: event), let h = accept(recorded) else { NSSound.beep(); return }
+    @objc func stop() { if recording { recording = false } }
+    // Las teclas llegan desde el event tap de WindowSwitch, antes que macOS, así se pueden grabar ⌘Tab o ⌃ + número.
+    func capture(keyDown: Bool, keyCode: UInt16, flags: NSEvent.ModifierFlags, characters: String?) {
+        guard recording else { return }
+        let mods = flags.intersection([.command, .option, .control, .shift])
+        if !keyDown {
+            let live = Hotkey(key: -1, name: "", cmd: Hotkey.side(UInt64(flags.rawValue), flags.contains(.command), left: 0x08, right: 0x10),
+                              opt: Hotkey.side(UInt64(flags.rawValue), flags.contains(.option), left: 0x20, right: 0x40),
+                              ctrl: flags.contains(.control), shift: flags.contains(.shift)).modifierText
+            title = live.isEmpty ? "Type shortcut…" : live + " + …"
+            return
+        }
+        if mods.isEmpty && keyCode == 53 { recording = false; return }
+        if mods.isEmpty && allowsClear && (keyCode == 51 || keyCode == 117) { recording = false; onRecord?(nil); return }
+        guard let recorded = Hotkey(keyCode: keyCode, flags: flags, characters: characters), let h = accept(recorded) else {
+            NSSound.beep(); title = hint; return
+        }
         recording = false
         onRecord?(h)
     }
 }
+weak var activeRecorder: RecorderButton?
 
 // MARK: Ventana de atajos
 
@@ -279,7 +353,7 @@ final class ShortcutsWindow: NSObject {
     static let shared = ShortcutsWindow()
     var window: NSWindow?
     // Anchos de columna, iguales en encabezados y filas.
-    let appColumn: CGFloat = 220, shortcutColumn: CGFloat = 180, modeColumn: CGFloat = 170
+    let appColumn: CGFloat = 220, shortcutColumn: CGFloat = 200, modeColumn: CGFloat = 170
 
     func show() {
         if window == nil {
@@ -366,6 +440,7 @@ final class ShortcutsWindow: NSObject {
         for (title, kind, hotkey, note) in rows {
             let shortcut = recorder(hotkey)
             shortcut.allowsClear = false
+            shortcut.hint = kind == "switcher" ? "Hold modifiers + Tab" : "Hold modifiers + 1–5"
             shortcut.accept = { h in ShortcutsWindow.normalize(h, kind) }
             shortcut.onRecord = { [weak self] h in if let h = h { self?.assignWindow(h, kind) } }
             stack.addArrangedSubview(row([label(title, width: appColumn), shortcut, label(note, size: 12, color: .secondaryLabelColor)]))

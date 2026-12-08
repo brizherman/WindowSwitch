@@ -21,3 +21,5 @@ Right ⌘ + right ⌥ + 1…5 moves the focused window to that desktop (left ⌘
 - Left/right ⌘ and ⌥ are told apart, so right ⌘⌥ B opens Chrome while left ⌘⌥ B still reaches the frontmost app.
 - When recording, it warns if the combination is already used by: another row, WindowSwitch itself, macOS system shortcuts, another app's global hotkey (Carbon exclusive registration test) or a menu item of a running app (Accessibility). Shortcuts of closed apps or ones not shown in menus cannot be detected.
 - Note: "New Window (⌘N)" is a new file/note in some apps (VS Code uses ⇧⌘N for a new window).
+- Bring to Front with the app's windows only on another desktop (1–5): WindowSwitch finds that desktop (private, read-only `CGSCopySpacesForWindows`), jumps there with Go to Desktop and raises the window.
+- Recording goes through the event tap, so combinations macOS would normally catch (⌘Tab, ⌃ + number) can be recorded; the button shows the held modifiers live. Recording stops if the window loses focus.

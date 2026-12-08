@@ -141,26 +141,23 @@ final class AppShortcutStore {
 enum AppLauncher {
     // Bring to Front: abre la app o la trae al frente (si no tiene ventanas, macOS le pide una).
     // New Window: si ya tiene ventanas, además presiona ⌘N.
-    // Bring to Front con la app solo en otro escritorio: primero salta a ese escritorio (Go to Desktop).
+    // Bring to Front con la app solo en otro escritorio: trae su ventana al escritorio actual
+    // (salta un instante a ese escritorio, la agarra y vuelve con ella, igual que Move Window to Desktop).
     static func launch(_ shortcut: AppShortcut) {
         let desktopFlags = WindowShortcuts.desktop.cgFlags
         DispatchQueue.global(qos: .userInitiated).async {
-            var hasWindows = false, jumped = false
+            var hasWindows = false
+            var origin: Int?
             if let app = NSRunningApplication.runningApplications(withBundleIdentifier: shortcut.bundleID).first {
                 let windows = SpaceJumper.windows(of: app.processIdentifier)
-                if shortcut.newWindow { hasWindows = !windows.isEmpty } else { jumped = SpaceJumper.jump(to: windows, flags: desktopFlags) }
+                if shortcut.newWindow { hasWindows = !windows.isEmpty } else { origin = SpaceJumper.jump(to: windows, flags: desktopFlags) }
             }
             let config = NSWorkspace.OpenConfiguration()
             config.activates = true
             NSWorkspace.shared.openApplication(at: shortcut.url, configuration: config) { app, _ in
-                if jumped, let app = app {
-                    let ax = AXUIElementCreateApplication(app.processIdentifier)
-                    AXUIElementSetMessagingTimeout(ax, 0.5)
-                    if let first = (attribute(ax, kAXWindowsAttribute) as? [AXUIElement])?.first {
-                        AXUIElementSetAttributeValue(first, kAXMainAttribute as CFString, kCFBooleanTrue)
-                        AXUIElementPerformAction(first, kAXRaiseAction as CFString)
-                    }
-                    app.activate(options: [])
+                if let origin = origin, let app = app {
+                    DispatchQueue.global(qos: .userInitiated).async { bringBack(app, to: origin) }
+                    return
                 }
                 guard hasWindows, let app = app else { return }
                 for _ in 0..<20 {
@@ -175,6 +172,22 @@ enum AppLauncher {
                 }
             }
         }
+    }
+    // Ya en el escritorio de la app: enfoca su ventana y la lleva al escritorio de origen.
+    static func bringBack(_ app: NSRunningApplication, to origin: Int) {
+        for _ in 0..<20 {
+            if NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier { break }
+            DispatchQueue.main.sync { _ = app.activate(options: []) }
+            usleep(50_000)
+        }
+        let ax = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(ax, 0.5)
+        guard let window = (attribute(ax, kAXWindowsAttribute) as? [AXUIElement])?.first else { return }
+        AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
+        AXUIElementSetAttributeValue(ax, kAXFocusedWindowAttribute as CFString, window)
+        AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+        usleep(150_000)
+        if !delegate.performMove(app: app, desktop: origin) { DispatchQueue.main.async { NSSound.beep() } }
     }
 }
 
@@ -193,10 +206,11 @@ enum SpaceJumper {
             return AppWindow(id: id, onscreen: (w[kCGWindowIsOnscreen as String] as? Bool) ?? false, space: spaces.first)
         }
     }
-    // Si la app no tiene ventanas visibles aquí pero sí en otro escritorio (1–5), salta ahí. Devuelve true si saltó.
-    static func jump(to windows: [AppWindow], flags: CGEventFlags) -> Bool {
-        if windows.contains(where: { $0.onscreen }) { return false }
-        guard let displays = CGSCopyManagedDisplaySpaces(CGSMainConnectionID()) as? [[String: Any]] else { return false }
+    // Si la app no tiene ventanas visibles aquí pero sí en otro escritorio (1–5), salta ahí.
+    // Devuelve el número del escritorio de origen (1–5) para volver con la ventana, o nil si no saltó.
+    static func jump(to windows: [AppWindow], flags: CGEventFlags) -> Int? {
+        if windows.contains(where: { $0.onscreen }) { return nil }
+        guard let displays = CGSCopyManagedDisplaySpaces(CGSMainConnectionID()) as? [[String: Any]] else { return nil }
         var index: [Int: Int] = [:], current: Set<Int> = []
         for display in displays {
             let normal = (display["Spaces"] as? [[String: Any]] ?? []).filter { ($0["type"] as? Int) == 0 }.compactMap { $0["ManagedSpaceID"] as? Int }
@@ -204,14 +218,14 @@ enum SpaceJumper {
             if let c = (display["Current Space"] as? [String: Any])?["ManagedSpaceID"] as? Int { current.insert(c) }
         }
         guard let target = windows.lazy.compactMap({ $0.space }).first(where: { !current.contains($0) && (index[$0] ?? 99) < digitKeys.count }),
-              let i = index[target] else { return false }
+              let i = index[target], let from = current.compactMap({ index[$0] }).first(where: { $0 < digitKeys.count }) else { return nil }
         let source = CGEventSource(stateID: .privateState)
         for down in [true, false] {
             let e = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(digitKeys[i]), keyDown: down)
             e?.flags = flags; e?.post(tap: .cghidEventTap)
         }
         usleep(450_000)
-        return true
+        return from + 1
     }
 }
 

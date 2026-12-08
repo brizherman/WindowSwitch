@@ -70,6 +70,10 @@ final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
         move.target = self
         move.state = moveEnabled ? .on : .off
         menu.addItem(move)
+        let tile = NSMenuItem(title: "Tile Windows", action: #selector(toggleTile(_:)), keyEquivalent: "")
+        tile.target = self
+        tile.state = Tiler.shared.enabled ? .on : .off
+        menu.addItem(tile)
         let shortcuts = NSMenuItem(title: "App Shortcuts…", action: #selector(showShortcuts), keyEquivalent: "")
         shortcuts.target = self
         menu.addItem(shortcuts)
@@ -84,12 +88,18 @@ final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
         // macOS publica este aviso cuando cambian los permisos de Accessibility: activar sin reiniciar la app.
         DistributedNotificationCenter.default().addObserver(forName: NSNotification.Name("com.apple.accessibility.api"), object: nil, queue: .main) { [weak self] _ in
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self?.enable(prompt: false) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self?.enable(prompt: false); Tiler.shared.start() }
         }
         enable(prompt: true)
+        Tiler.shared.start()
         if moveEnabled { let mods = WindowShortcuts.desktop.systemModifiers; moveQueue.async { setupDesktopShortcuts(mods) } }
     }
     @objc func showShortcuts() { ShortcutsWindow.shared.show() }
+    @objc func toggleTile(_ item: NSMenuItem) {
+        UserDefaults.standard.set(!Tiler.shared.enabled, forKey: "tileWindows")
+        item.state = Tiler.shared.enabled ? .on : .off
+        if Tiler.shared.enabled { Tiler.shared.start() } else { Tiler.shared.stop() }
+    }
     var swallowedKeys: Set<Int64> = []
     // MARK: Mover ventana a otro escritorio
     var moveEnabled: Bool { UserDefaults.standard.object(forKey: "moveToDesktop") as? Bool ?? true }

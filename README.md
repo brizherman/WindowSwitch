@@ -23,3 +23,11 @@ Right ⌘ + right ⌥ + 1…5 moves the focused window to that desktop (left ⌘
 - Note: "New Window (⌘N)" is a new file/note in some apps (VS Code uses ⇧⌘N for a new window).
 - Bring to Front with the app's windows only on another desktop (1–5): WindowSwitch finds that desktop (private, read-only `CGSCopySpacesForWindows`), jumps there for an instant, grabs the window and comes back with it to the current desktop.
 - Recording goes through the event tap, so combinations macOS would normally catch (⌘Tab, ⌃ + number) can be recorded; the button shows the held modifiers live. Recording stops if the window loses focus.
+
+## Tile Windows
+Omarchy-style automatic tiling, on by default (⇥ menu > Tile Windows to turn it off).
+- 1 window fills the screen; 2 go side by side; with 3+, the first stays on the left and the rest stack on the right. New windows go to the right. 10 pt margin on all four edges and between windows.
+- Only the current desktop. Only standard resizable windows: dialogs, sheets, full-screen, minimized and hidden windows are left alone.
+- No polling: it reacts to macOS notifications (window created/closed/minimized, app launched/quit/hidden, desktop or display change).
+- Uses the private, read-only `_AXUIElementGetWindow` to match Accessibility windows with on-screen windows.
+- Limits: a window moved by hand is re-tiled on the next event; apps with a minimum size may overlap when many windows are open; multiple displays untested.

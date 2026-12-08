@@ -5,7 +5,7 @@ if [[ $(uname -s) != Darwin ]]; then echo 'Requires macOS and Xcode Command Line
 APP="$PWD/build/WindowSwitch.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
-xcrun swiftc -O -framework AppKit -framework ApplicationServices -framework Carbon main.swift AppShortcuts.swift -o "$APP/Contents/MacOS/WindowSwitch"
+xcrun swiftc -O -framework AppKit -framework ApplicationServices -framework Carbon main.swift AppShortcuts.swift Tiling.swift -o "$APP/Contents/MacOS/WindowSwitch"
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

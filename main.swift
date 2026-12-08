@@ -71,6 +71,9 @@ final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
         move.target = self
         move.state = moveEnabled ? .on : .off
         menu.addItem(move)
+        let shortcuts = NSMenuItem(title: "App Shortcuts…", action: #selector(showShortcuts), keyEquivalent: "")
+        shortcuts.target = self
+        menu.addItem(shortcuts)
         menu.addItem(NSMenuItem(title: "Quit WindowSwitch", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         permItem.target = self
         login.target = self
@@ -87,6 +90,8 @@ final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
         enable(prompt: true)
         if moveEnabled { moveQueue.async { setupDesktopShortcuts() } }
     }
+    @objc func showShortcuts() { ShortcutsWindow.shared.show() }
+    var swallowedKeys: Set<Int64> = []
     // MARK: Mover ventana a otro escritorio
     var moveEnabled: Bool { UserDefaults.standard.object(forKey: "moveToDesktop") as? Bool ?? true }
     var moving = false
@@ -244,6 +249,14 @@ final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let key = event.getIntegerValueField(.keyboardEventKeycode)
         let command = event.flags.contains(.maskCommand)
         // ⌘ derecho + ⌥ derecho + 1…5: mover la ventana activa a ese escritorio. Con las teclas izquierdas pasa normal a la app.
+        if shortcutRecording { return Unmanaged.passUnretained(event) }
+        // Atajos de la tabla App Shortcuts: abren la app y la tecla no llega a la app de enfrente.
+        if !active && type == .keyDown, let shortcut = AppShortcutStore.shared.match(key, event.flags) {
+            swallowedKeys.insert(key)
+            if event.getIntegerValueField(.keyboardEventAutorepeat) == 0 { AppLauncher.launch(shortcut) }
+            return nil
+        }
+        if type == .keyUp, swallowedKeys.remove(key) != nil { return nil }
         if (type == .keyDown || type == .keyUp), moveEnabled, let index = digitKeys.firstIndex(of: key) {
             let raw = event.flags.rawValue
             if raw & rightCommand != 0, raw & rightOption != 0, !event.flags.contains(.maskControl), !event.flags.contains(.maskShift) {

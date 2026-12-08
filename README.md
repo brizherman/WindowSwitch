@@ -13,3 +13,11 @@ Right ⌘ + right ⌥ + 1…5 moves the focused window to that desktop (left ⌘
 - Reads the desktop list with the private, read-only `CGSCopyManagedDisplaySpaces`; no SIP changes.
 - Toggle in the ⇥ menu: Move Window to Desktop. Turning it off does not remove the macOS shortcuts (System Settings > Keyboard > Keyboard Shortcuts > Mission Control).
 - Limits: not for full-screen windows; beeps if no safe title-bar spot is found; multiple displays untested.
+
+## App shortcuts
+⇥ menu > App Shortcuts… opens a window with two sections:
+- **App Shortcuts** (editable): app, shortcut and what to do if it is already open (Bring to Front, or New Window, which sends ⌘N). Add App… / Remove; click a shortcut and press new keys (Esc cancels, Delete clears). Defaults: right ⌘⌥ + Return Ghostty (new window), B Chrome, N VS Code, O Obsidian, F Finder.
+- **Window Shortcuts** (read-only): ⌘Tab, right ⌘⌥ 1–5, ⌃ 1–5.
+- Left/right ⌘ and ⌥ are told apart, so right ⌘⌥ B opens Chrome while left ⌘⌥ B still reaches the frontmost app.
+- When recording, it warns if the combination is already used by: another row, WindowSwitch itself, macOS system shortcuts, another app's global hotkey (Carbon exclusive registration test) or a menu item of a running app (Accessibility). Shortcuts of closed apps or ones not shown in menus cannot be detected.
+- Note: "New Window (⌘N)" is a new file/note in some apps (VS Code uses ⇧⌘N for a new window).

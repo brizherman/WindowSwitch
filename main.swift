@@ -322,6 +322,8 @@ final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
         usleep(700_000)
         mouse(.leftMouseUp)
         CGWarpMouseCursorPosition(original)
+        // El salto del puntero no avisa a la app que el mouse se fue; un movimiento real cierra menús que se abren al pasar el mouse (WhatsApp).
+        CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: original, mouseButton: .left)?.post(tap: .cghidEventTap)
         // Tile Windows reacomodó al cambiar de escritorio mientras la ventana seguía arrastrada: otra vez, ya suelta.
         DispatchQueue.main.async { Tiler.shared.schedule(0.3) }
         return true

@@ -50,7 +50,8 @@ Omarchy-style automatic tiling, on by default (⇥ menu > Tile Windows to turn i
 - Only the current desktop. Only standard resizable windows: dialogs, sheets, full-screen, minimized and hidden windows are left alone.
 - No polling: it reacts to macOS notifications (window created/closed/minimized, app launched/quit/hidden, desktop or display change).
 - Uses the private, read-only `_AXUIElementGetWindow` to match Accessibility windows with on-screen windows.
-- Limits: a window moved by hand is re-tiled on the next event; apps with a minimum size may overlap when many windows are open; multiple displays untested.
+- Minimum sizes: if a window refuses its slot (e.g. WhatsApp won't go narrower than ~800 pt), WindowSwitch remembers that size and re-tiles once: its column gets wider or taller and the others shrink. If the minimums can't all fit, windows stay on screen with the least overlap.
+- Limits: a window moved by hand is re-tiled on the next event; the first tiling of a window with a minimum size may jump briefly; multiple displays untested.
 
 ## Desktops at launch
 ⇥ menu > App Shortcuts… > **Desktops**: one app per desktop (up to 5). Add Desktop…, Change…, Remove. Defaults: 1 Ghostty running `herdr`, 2 WhatsApp, 3 Google Chrome, 4 Microsoft Outlook.

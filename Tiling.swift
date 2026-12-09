@@ -22,6 +22,8 @@ final class Tiler {
     private var observers: [pid_t: AXObserver] = [:]
     private var watched: Set<CGWindowID> = []
     private var order: [CGWindowID] = []
+    // Tamaño mínimo que cada ventana mostró (no se deja hacer más chica). Se aprende al acomodar.
+    private var minSizes: [CGWindowID: CGSize] = [:]
 
     func start() {
         guard enabled, !running, AXIsProcessTrusted() else { return }
@@ -45,7 +47,7 @@ final class Tiler {
         tokens = []
         queue.async {
             for observer in self.observers.values { CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes) }
-            self.observers = [:]; self.watched = []; self.order = []
+            self.observers = [:]; self.watched = []; self.order = []; self.minSizes = [:]
         }
     }
 
@@ -106,34 +108,75 @@ final class Tiler {
         watched = watched.filter { existing.contains($0) }
         // Las que siguen abiertas en otros escritorios conservan su lugar; las nuevas van al final (a la derecha).
         order = order.filter { existing.contains($0) }
+        minSizes = minSizes.filter { existing.contains($0.key) }
         for id in onScreen where candidates[id] != nil && !order.contains(id) { order.append(id) }
         let visible = Set(onScreen)
         let tiled = order.filter { visible.contains($0) && candidates[$0] != nil }
 
-        var byScreen: [Int: [AXUIElement]] = [:]
+        var byScreen: [Int: [(CGWindowID, AXUIElement)]] = [:]
         for id in tiled {
             guard let window = candidates[id] else { continue }
             let frame = frameOf(window) ?? .zero
             let index = screens.firstIndex { $0.contains(CGPoint(x: frame.midX, y: frame.midY)) } ?? 0
-            byScreen[index, default: []].append(window)
+            byScreen[index, default: []].append((id, window))
         }
-        for (index, windows) in byScreen where screens.indices.contains(index) {
-            for (window, rect) in zip(windows, layout(windows.count, in: screens[index])) { place(window, rect) }
+        for (index, items) in byScreen where screens.indices.contains(index) {
+            let area = screens[index]
+            // Primer acomodo con los mínimos ya conocidos; si alguna ventana quedó más grande de lo pedido,
+            // se guarda ese tamaño como su mínimo y se acomoda otra vez dándole el espacio que necesita.
+            var learned = false
+            for ((id, window), rect) in zip(items, layout(items.map { minSizes[$0.0] ?? .zero }, in: area)) {
+                place(window, rect)
+                guard let now = frameOf(window) else { continue }
+                let old = minSizes[id] ?? .zero
+                let w = now.width > rect.width + 1 ? max(old.width, now.width) : old.width
+                let h = now.height > rect.height + 1 ? max(old.height, now.height) : old.height
+                if w != old.width || h != old.height { minSizes[id] = CGSize(width: w, height: h); learned = true }
+            }
+            if learned {
+                for ((_, window), rect) in zip(items, layout(items.map { minSizes[$0.0] ?? .zero }, in: area)) { place(window, rect) }
+            }
         }
     }
 
-    private func layout(_ count: Int, in area: CGRect) -> [CGRect] {
-        let g = Tiler.gap, r = area.insetBy(dx: g, dy: g)
+    // mins: tamaño mínimo conocido de cada ventana (cero si no se sabe), en el orden de acomodo.
+    private func layout(_ mins: [CGSize], in area: CGRect) -> [CGRect] {
+        let g = Tiler.gap, r = area.insetBy(dx: g, dy: g), count = mins.count
         if count == 1 { return [r] }
         // Dos columnas: la izquierda con la mitad (redondeada hacia abajo) y la derecha con el resto.
         // 2 → 1+1, 3 → 1+2, 4 → 2+2, 5 → 2+3…
-        let left = ((r.width - g) / 2).rounded()
-        func column(_ n: Int, x: CGFloat, width: CGFloat) -> [CGRect] {
-            let h = ((r.height - g * CGFloat(n - 1)) / CGFloat(n)).rounded(.down)
-            return (0..<n).map { CGRect(x: x, y: r.minY + CGFloat($0) * (h + g), width: width, height: h) }
-        }
         let leftCount = count / 2
-        return column(leftCount, x: r.minX, width: left) + column(count - leftCount, x: r.minX + left + g, width: r.width - left - g)
+        let leftMins = Array(mins[..<leftCount]), rightMins = Array(mins[leftCount...])
+        let needLeft = leftMins.map(\.width).max() ?? 0, needRight = rightMins.map(\.width).max() ?? 0
+        // Mitad y mitad, salvo que una columna necesite más ancho: entonces la otra se angosta.
+        var left = ((r.width - g) / 2).rounded()
+        if needRight > r.width - left - g { left = (r.width - g - needRight).rounded(.down) }
+        if needLeft > left { left = needLeft }
+        let rightWidth = max(r.width - left - g, needRight)
+        // Si no caben las dos, la derecha se recorre hacia la izquierda para no salirse de la pantalla.
+        let rightX = max(r.minX, min(r.minX + left + g, r.maxX - rightWidth))
+
+        func column(_ ms: [CGSize], x: CGFloat, width: CGFloat) -> [CGRect] {
+            let n = ms.count, available = r.height - g * CGFloat(n - 1)
+            // Las ventanas con alto mínimo mayor que su parte reciben su mínimo; las demás se reparten el resto.
+            var fixed = Set<Int>(), share = available / CGFloat(n)
+            while true {
+                let rest = available - fixed.reduce(0) { $0 + ms[$1].height }
+                share = fixed.count < n ? max(rest / CGFloat(n - fixed.count), 50) : 0
+                let more = (0..<n).filter { !fixed.contains($0) && ms[$0].height > share }
+                if more.isEmpty { break }
+                fixed.formUnion(more)
+            }
+            var y = r.minY
+            return (0..<n).map { i in
+                let h = fixed.contains(i) ? ms[i].height : share.rounded(.down)
+                // Si ya no cabe hacia abajo, se sube lo necesario (se traslapa lo menos posible).
+                let rect = CGRect(x: x, y: max(r.minY, min(y, r.maxY - h)), width: width, height: h)
+                y += h + g
+                return rect
+            }
+        }
+        return column(leftMins, x: r.minX, width: left) + column(rightMins, x: rightX, width: rightWidth)
     }
 
     // Solo ventanas normales que se pueden redimensionar: nada de diálogos, pantalla completa ni minimizadas.

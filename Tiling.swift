@@ -125,13 +125,15 @@ final class Tiler {
     private func layout(_ count: Int, in area: CGRect) -> [CGRect] {
         let g = Tiler.gap, r = area.insetBy(dx: g, dy: g)
         if count == 1 { return [r] }
+        // Dos columnas: la izquierda con la mitad (redondeada hacia abajo) y la derecha con el resto.
+        // 2 → 1+1, 3 → 1+2, 4 → 2+2, 5 → 2+3…
         let left = ((r.width - g) / 2).rounded()
-        var rects = [CGRect(x: r.minX, y: r.minY, width: left, height: r.height)]
-        let n = count - 1, h = ((r.height - g * CGFloat(n - 1)) / CGFloat(n)).rounded(.down)
-        for i in 0..<n {
-            rects.append(CGRect(x: r.minX + left + g, y: r.minY + CGFloat(i) * (h + g), width: r.width - left - g, height: h))
+        func column(_ n: Int, x: CGFloat, width: CGFloat) -> [CGRect] {
+            let h = ((r.height - g * CGFloat(n - 1)) / CGFloat(n)).rounded(.down)
+            return (0..<n).map { CGRect(x: x, y: r.minY + CGFloat($0) * (h + g), width: width, height: h) }
         }
-        return rects
+        let leftCount = count / 2
+        return column(leftCount, x: r.minX, width: left) + column(count - leftCount, x: r.minX + left + g, width: r.width - left - g)
     }
 
     // Solo ventanas normales que se pueden redimensionar: nada de diálogos, pantalla completa ni minimizadas.

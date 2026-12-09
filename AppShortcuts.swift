@@ -105,6 +105,8 @@ enum WindowShortcuts {
     static func save(_ h: Hotkey, _ key: String) { if let d = try? JSONEncoder().encode(h) { UserDefaults.standard.set(d, forKey: key) } }
     static var switcher = load("switcherHotkey") ?? defaultSwitcher { didSet { save(switcher, "switcherHotkey") } }
     static var move = load("moveHotkey") ?? defaultMove { didSet { save(move, "moveHotkey") } }
+    static let defaultRetile = Hotkey(key: 17, name: "T", cmd: .right, opt: .right, ctrl: false, shift: false)
+    static var retile = load("retileHotkey") ?? defaultRetile { didSet { save(retile, "retileHotkey") } }
     // macOS no distingue lados en sus atajos, así que Go to Desktop no los guarda.
     static var desktop = load("desktopHotkey") ?? defaultDesktop { didSet { save(desktop, "desktopHotkey"); applyDesktop() } }
     static func applyDesktop() {
@@ -161,6 +163,11 @@ final class DesktopStore {
     var enabled: Bool {
         get { UserDefaults.standard.object(forKey: "setupDesktops") as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: "setupDesktops") }
+    }
+    // Apaga "Automatically rearrange Spaces based on most recent use" para que el escritorio 2 siga siendo el 2.
+    var keepOrder: Bool {
+        get { UserDefaults.standard.object(forKey: "keepDesktopOrder") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "keepDesktopOrder") }
     }
     init() {
         if let data = UserDefaults.standard.data(forKey: "desktopApps"), let saved = try? JSONDecoder().decode([DesktopApp].self, from: data) {
@@ -372,6 +379,7 @@ enum ConflictChecker {
             var reverse = WindowShortcuts.switcher; reverse.shift = true
             list += [(WindowShortcuts.switcher, "WindowSwitch: Switch Windows"), (reverse, "WindowSwitch: Switch Windows (back)")]
         }
+        if skip != "retile" { list.append((WindowShortcuts.retile, "WindowSwitch: Retile Now")) }
         if skip != "move", UserDefaults.standard.object(forKey: "moveToDesktop") as? Bool ?? true {
             list += WindowShortcuts.digits(WindowShortcuts.move).map { ($0, "WindowSwitch: Move Window to Desktop \($0.name)") }
         }
@@ -576,17 +584,18 @@ final class ShortcutsWindow: NSObject {
         let rows: [(String, String, Hotkey, String)] = [
             ("Switch Windows", "switcher", WindowShortcuts.switcher, "Hold, press Tab; ⇧ back, Esc cancels"),
             ("Move Window to Desktop", "move", WindowShortcuts.move, moveOn ? "Creates the desktop if missing" : "Off (turn on in the ⇥ menu)"),
+            ("Retile Now", "retile", WindowShortcuts.retile, "Re-tiles the windows of this desktop"),
             ("Go to Desktop", "desktop", WindowShortcuts.desktop, "macOS Switch to Desktop 1–5")]
         for (title, kind, hotkey, note) in rows {
             let shortcut = recorder(hotkey)
             shortcut.allowsClear = false
-            shortcut.hint = kind == "switcher" ? "Hold modifiers + Tab" : "Hold modifiers + 1–5"
+            shortcut.hint = kind == "switcher" ? "Hold modifiers + Tab" : (kind == "retile" ? "Add ⌘, ⌥ or ⌃" : "Hold modifiers + 1–5")
             shortcut.accept = { h in ShortcutsWindow.normalize(h, kind) }
             shortcut.onRecord = { [weak self] h in if let h = h { self?.assignWindow(h, kind) } }
             stack.addArrangedSubview(row([label(title, width: appColumn), shortcut, label(note, size: 12, color: .secondaryLabelColor)]))
         }
         let restoreRow = row([NSButton(title: "Restore Defaults", target: self, action: #selector(restoreDefaults)),
-                              label("Click, hold the new modifiers and press Tab or any number 1–5.", size: 11, color: .secondaryLabelColor)])
+                              label("Click, hold the new modifiers and press Tab, a number 1–5 or a key.", size: 11, color: .secondaryLabelColor)])
         stack.addArrangedSubview(restoreRow)
         stack.setCustomSpacing(16, after: stack.arrangedSubviews[stack.arrangedSubviews.count - 2])
 
@@ -623,7 +632,10 @@ final class ShortcutsWindow: NSObject {
         addDesktop.isEnabled = DesktopStore.shared.items.count < DesktopStore.maxDesktops
         let atLaunch = NSButton(checkboxWithTitle: "Set Up Desktops at Launch", target: self, action: #selector(toggleSetupDesktops(_:)))
         atLaunch.state = DesktopStore.shared.enabled ? .on : .off
-        let desktopsRow = row([addDesktop, atLaunch, label("Opens each app on its desktop if it isn't running. Up to 5.", size: 11, color: .secondaryLabelColor)])
+        let keepOrder = NSButton(checkboxWithTitle: "Keep Desktops in Order", target: self, action: #selector(toggleKeepOrder(_:)))
+        keepOrder.state = DesktopStore.shared.keepOrder ? .on : .off
+        keepOrder.toolTip = "Turns off macOS \"Automatically rearrange Spaces based on most recent use\" (restarts the Dock once)."
+        let desktopsRow = row([addDesktop, atLaunch, keepOrder, label("Opens each app on its desktop if it isn't running. Up to 5.", size: 11, color: .secondaryLabelColor)])
         stack.addArrangedSubview(desktopsRow)
         stack.setCustomSpacing(16, after: stack.arrangedSubviews[stack.arrangedSubviews.count - 2])
 
@@ -645,6 +657,7 @@ final class ShortcutsWindow: NSObject {
             guard h.key == 48, !h.shift else { return nil }
             return h
         }
+        if kind == "retile" { return h }
         guard digitKeys.contains(h.key) else { return nil }
         h.key = digitKeys[0]; h.name = "1–5"
         if kind == "desktop" {
@@ -688,13 +701,14 @@ final class ShortcutsWindow: NSObject {
             rebuild(); return
         }
         var keys = [h]
-        if kind == "switcher" { var back = h; back.shift = true; keys.append(back) } else { keys = WindowShortcuts.digits(h) }
+        if kind == "switcher" { var back = h; back.shift = true; keys.append(back) } else if kind != "retile" { keys = WindowShortcuts.digits(h) }
         ConflictChecker.check(keys, skip: kind) { [weak self] conflicts in
             guard let self = self else { return }
             if self.confirm("\(h.display) is already in use", conflicts, "If you use it anyway, WindowSwitch will use it instead.") {
                 switch kind {
                 case "switcher": WindowShortcuts.switcher = h
                 case "move": WindowShortcuts.move = h
+                case "retile": WindowShortcuts.retile = h
                 default: WindowShortcuts.desktop = h
                 }
             }
@@ -705,6 +719,7 @@ final class ShortcutsWindow: NSObject {
     @objc func restoreDefaults() {
         WindowShortcuts.switcher = WindowShortcuts.defaultSwitcher
         WindowShortcuts.move = WindowShortcuts.defaultMove
+        WindowShortcuts.retile = WindowShortcuts.defaultRetile
         WindowShortcuts.desktop = WindowShortcuts.defaultDesktop
         rebuild()
     }
@@ -750,6 +765,11 @@ final class ShortcutsWindow: NSObject {
         DesktopStore.shared.items[sender.tag].command = sender.stringValue.trimmingCharacters(in: .whitespaces)
     }
     @objc func toggleSetupDesktops(_ sender: NSButton) { DesktopStore.shared.enabled = sender.state == .on }
+    @objc func toggleKeepOrder(_ sender: NSButton) {
+        let keep = sender.state == .on
+        DesktopStore.shared.keepOrder = keep
+        delegate.moveQueue.async { applySpaceOrder(keep: keep) }
+    }
 }
 
 // Guarda el comando mientras se escribe (sin tener que pulsar Return).

@@ -45,7 +45,8 @@ Right ⌘ + right ⌥ + 1…5 moves the focused window to that desktop (left ⌘
 
 ## Tile Windows
 Omarchy-style automatic tiling, on by default (⇥ menu > Tile Windows to turn it off).
-- 1 window fills the screen; 2 go side by side; with 3+, the first stays on the left and the rest stack on the right. New windows go to the right. Margin on all four edges and between windows: ⇥ menu > Tile Margin (0, 5 or 10 pt; default 10), applied at once.
+- Two columns: the left one gets half the windows (rounded down), the right one the rest. 1 fills the screen; 2 side by side; 3 = 1 left + 2 right; 4 = 2 + 2; 5 = 2 + 3. New windows go to the end (bottom right).
+- Retile Now: ⇥ menu or right ⌘⌥ + T (editable in Window Shortcuts) re-tiles the current desktop at once, e.g. after windows got moved or overlapped. Margin on all four edges and between windows: ⇥ menu > Tile Margin (0, 5 or 10 pt; default 10), applied at once.
 - Only the current desktop. Only standard resizable windows: dialogs, sheets, full-screen, minimized and hidden windows are left alone.
 - No polling: it reacts to macOS notifications (window created/closed/minimized, app launched/quit/hidden, desktop or display change).
 - Uses the private, read-only `_AXUIElementGetWindow` to match Accessibility windows with on-screen windows.
@@ -56,4 +57,5 @@ Omarchy-style automatic tiling, on by default (⇥ menu > Tile Windows to turn i
 - When WindowSwitch starts (login, restart or opening it by hand), it waits 3 s, creates missing desktops (Mission Control opens briefly), goes to each desktop, opens its app and waits for its window, then returns to desktop 1. Don't touch the keyboard or mouse meanwhile.
 - Only apps that are **not already running** are opened, so reopening WindowSwitch never duplicates windows. A running app is not moved.
 - Apps that aren't installed are skipped. Command works only for Ghostty (passed as `-e`); the command is looked up in /opt/homebrew/bin, /usr/local/bin, ~/.local/bin and ~/.cargo/bin.
+- **Keep Desktops in Order** (on by default) turns off macOS "Automatically rearrange Spaces based on most recent use" (`com.apple.dock mru-spaces`), so desktop 2 stays desktop 2. Changing it restarts the Dock once; unchecking turns the macOS setting back on.
 - Uses the Go to Desktop shortcut and needs Accessibility. Main display only. Turn off with the Set Up Desktops at Launch checkbox.

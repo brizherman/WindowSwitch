@@ -84,6 +84,9 @@ final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         marginItem.submenu = marginMenu
         menu.addItem(marginItem)
+        let retile = NSMenuItem(title: "Retile Now", action: #selector(retileNow), keyEquivalent: "")
+        retile.target = self
+        menu.addItem(retile)
         let shortcuts = NSMenuItem(title: "App Shortcuts…", action: #selector(showShortcuts), keyEquivalent: "")
         shortcuts.target = self
         menu.addItem(shortcuts)
@@ -103,6 +106,7 @@ final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
         enable(prompt: true)
         Tiler.shared.start()
         if moveEnabled { let mods = WindowShortcuts.desktop.systemModifiers; moveQueue.async { setupDesktopShortcuts(mods) } }
+        if DesktopStore.shared.keepOrder { moveQueue.async { applySpaceOrder(keep: true) } }
         if DesktopStore.shared.enabled, AXIsProcessTrusted() {
             let items = DesktopStore.shared.items, mods = WindowShortcuts.desktop.systemModifiers, flags = WindowShortcuts.desktop.cgFlags
             moveQueue.async { [weak self] in self?.setUpDesktops(items, modifiers: mods, flags: flags) }
@@ -160,6 +164,7 @@ final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         return command
     }
+    @objc func retileNow() { if Tiler.shared.enabled { Tiler.shared.schedule(0) } else { NSSound.beep() } }
     @objc func showShortcuts() { ShortcutsWindow.shared.show() }
     @objc func toggleTile(_ item: NSMenuItem) {
         UserDefaults.standard.set(!Tiler.shared.enabled, forKey: "tileWindows")
@@ -354,6 +359,12 @@ final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if event.getIntegerValueField(.keyboardEventAutorepeat) == 0 { AppLauncher.launch(shortcut) }
             return nil
         }
+        // Retile Now (por defecto ⌘⌥ derechos + T): reacomoda las ventanas del escritorio actual.
+        if !active && type == .keyDown, Tiler.shared.enabled, WindowShortcuts.retile.matches(key, event.flags) {
+            swallowedKeys.insert(key)
+            if event.getIntegerValueField(.keyboardEventAutorepeat) == 0 { DispatchQueue.main.async { Tiler.shared.schedule(0) } }
+            return nil
+        }
         if type == .keyUp, swallowedKeys.remove(key) != nil { return nil }
         // Mover ventana (por defecto ⌘⌥ derechos + 1…5). Con otras teclas pasa normal a la app.
         if (type == .keyDown || type == .keyUp), moveEnabled, let index = digitKeys.firstIndex(of: key) {
@@ -499,6 +510,16 @@ func setupDesktopShortcuts(_ modifiers: Int) {
         let process = Process(); process.executableURL = URL(fileURLWithPath: tool); process.arguments = args
         try? process.run(); process.waitUntilExit()
     }
+}
+// keep = true apaga el reordenamiento automático de escritorios de macOS; false lo vuelve a encender. Solo reinicia el Dock si cambia algo.
+func applySpaceOrder(keep: Bool) {
+    let current = UserDefaults(suiteName: "com.apple.dock")?.object(forKey: "mru-spaces") as? Bool ?? true
+    guard current == keep else { return }
+    for (tool, args) in [("/usr/bin/defaults", ["write", "com.apple.dock", "mru-spaces", "-bool", keep ? "false" : "true"]), ("/usr/bin/killall", ["Dock"])] {
+        let process = Process(); process.executableURL = URL(fileURLWithPath: tool); process.arguments = args
+        try? process.run(); process.waitUntilExit()
+    }
+    sleep(2) // el Dock tarda en volver; Mission Control y los cambios de escritorio dependen de él
 }
 let application = NSApplication.shared
 let delegate = Switcher()

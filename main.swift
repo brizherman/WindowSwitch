@@ -1,6 +1,9 @@
 import AppKit
 import ApplicationServices
 import ServiceManagement
+import os
+// Registro de Arrange Desktops y Move Window: log show --predicate 'subsystem == "local.windowswitch"'
+let moveLog = Logger(subsystem: "local.windowswitch", category: "move")
 
 struct Entry {
     let app: NSRunningApplication
@@ -195,15 +198,21 @@ final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 jobs.append(Job(app: app, window: w.id, from: i + 1, to: to))
             }
         }
+        moveLog.info("arrange start: \(jobs.count) windows to move, \(spaces.count) desktops")
         if !jobs.isEmpty, let needed = jobs.map({ $0.to }).max() {
             if spaces.count < needed { _ = addDesktops(needed - spaces.count) }
             if mainSpaceIDs().count >= needed {
                 for job in jobs.sorted(by: { $0.from < $1.from }) {
                     if DispatchQueue.main.sync(execute: { arrangeCancelled }) { break }
                     if SpaceJumper.currentDesktop() != job.from { SpaceJumper.go(to: job.from, flags: flags); usleep(500_000) }
-                    guard focus(job.app, window: job.window) else { continue }
-                    _ = performMove(app: job.app, desktop: job.to)
+                    let name = job.app.localizedName ?? "?"
+                    guard focus(job.app, window: job.window) else {
+                        moveLog.error("arrange \(name, privacy: .public) window \(job.window): could not focus on desktop \(job.from)"); continue
+                    }
+                    let ok = performMove(app: job.app, desktop: job.to)
                     usleep(300_000)
+                    let now = SpaceJumper.windows(of: job.app.processIdentifier).first { $0.id == job.window }?.space.flatMap { mainSpaceIDs().firstIndex(of: $0) }.map { $0 + 1 }
+                    moveLog.info("arrange \(name, privacy: .public) window \(job.window): \(job.from) -> \(job.to) moved=\(ok) now=\(now ?? 0)")
                 }
             } else { DispatchQueue.main.async { NSSound.beep() } }
         }
@@ -284,13 +293,19 @@ final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
         AXUIElementSetMessagingTimeout(ax, 0.5)
         guard let window = element(attribute(ax, kAXFocusedWindowAttribute)),
               attribute(window, "AXFullScreen") as? Bool != true,
-              let frame = frameOf(window), var spaces = desktops(at: frame) else { return false }
+              let frame = frameOf(window), var spaces = desktops(at: frame) else {
+            moveLog.error("move \(app.localizedName ?? "?", privacy: .public): no focused window / full screen / no desktops"); return false
+        }
         if spaces.current == desktop { return true }
         if spaces.count < desktop {
-            guard addDesktops(desktop - spaces.count), let again = desktops(at: frame), again.count >= desktop else { return false }
+            guard addDesktops(desktop - spaces.count), let again = desktops(at: frame), again.count >= desktop else {
+                moveLog.error("move \(app.localizedName ?? "?", privacy: .public): could not create desktop \(desktop)"); return false
+            }
             spaces = again
         }
-        guard let grip = gripPoint(window, frame) else { return false }
+        guard let grip = gripPoint(window, frame) else {
+            moveLog.error("move \(app.localizedName ?? "?", privacy: .public): no safe title-bar spot"); return false
+        }
         let desktopFlags = DispatchQueue.main.sync { WindowShortcuts.desktop.cgFlags }
         let original = CGEvent(source: nil)?.location ?? grip
         let source = CGEventSource(stateID: .privateState)
@@ -348,10 +363,19 @@ final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 usleep(400_000)
             }
         }
-        if search("mc.display", 3) != nil || search("mc", 3) != nil {
-            for down in [true, false] { let e = CGEvent(keyboardEventSource: nil, virtualKey: 53, keyDown: down); e?.flags = []; e?.post(tap: .cghidEventTap) }
+        func open() -> Bool { search("mc.display", 3) != nil || search("mc", 3) != nil }
+        func escape() { for down in [true, false] { let e = CGEvent(keyboardEventSource: nil, virtualKey: 53, keyDown: down); e?.flags = []; e?.post(tap: .cghidEventTap) } }
+        if open() { escape() }
+        // Espera a que Mission Control se cierre de verdad (si no, el siguiente arrastre falla); a los 1.5 s vuelve a pulsar Esc.
+        var closed = false
+        for i in 0..<30 {
+            usleep(100_000)
+            if !open() { closed = true; break }
+            if i == 15 { escape() }
         }
-        usleep(800_000)
+        if !closed { moveLog.error("Mission Control did not close after adding desktops") }
+        usleep(500_000)
+        moveLog.info("addDesktops count=\(count) ok=\(ok) closed=\(closed)")
         return ok
     }
     // Punto de la barra de título donde "agarrar" la ventana: zona vacía, nunca un botón, pestaña o campo de texto.

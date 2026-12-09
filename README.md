@@ -47,6 +47,7 @@ Right ⌘ + right ⌥ + 1…5 moves the focused window to that desktop (left ⌘
 Omarchy-style automatic tiling, on by default (⇥ menu > Tile Windows to turn it off).
 - Two columns: the left one gets half the windows (rounded down), the right one the rest. 1 fills the screen; 2 side by side; 3 = 1 left + 2 right; 4 = 2 + 2; 5 = 2 + 3. New windows go to the end (bottom right).
 - Retile Now: ⇥ menu or right ⌘⌥ + T (editable in Window Shortcuts) re-tiles the current desktop at once, e.g. after windows got moved or overlapped. Margin on all four edges and between windows: ⇥ menu > Tile Margin (0, 5 or 10 pt; default 10), applied at once.
+- With the Dock set to hide automatically, the whole screen below the menu bar is used (macOS sometimes keeps reserving the Dock's space).
 - Only the current desktop. Only standard resizable windows: dialogs, sheets, full-screen, minimized and hidden windows are left alone.
 - No polling: it reacts to macOS notifications (window created/closed/minimized, app launched/quit/hidden, desktop or display change).
 - Uses the private, read-only `_AXUIElementGetWindow` to match Accessibility windows with on-screen windows.
@@ -66,3 +67,5 @@ Omarchy-style automatic tiling, on by default (⇥ menu > Tile Windows to turn i
 - **Arrange at Launch** (on by default) runs it after Set Up Desktops when WindowSwitch starts, then returns to desktop 1.
 - One window at a time with the Move Window trick (~1.5 s each): the screen jumps between desktops; don't touch anything. Esc stops.
 - Skips minimized, hidden and full-screen windows. Main display, desktops 1–5 only.
+- After creating desktops it waits until Mission Control has really closed before moving windows.
+- Each step is logged: `log show --last 10m --predicate 'subsystem == "local.windowswitch"'`.

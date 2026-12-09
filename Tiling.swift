@@ -69,9 +69,13 @@ final class Tiler {
         guard running, let primary = NSScreen.screens.first else { return }
         // Accessibility mide desde la esquina superior izquierda de la pantalla principal.
         let top = primary.frame.height
+        // Con el Dock en ocultar automático se usa toda la pantalla menos la barra de menú: macOS a veces sigue
+        // reservando el espacio del Dock (por ejemplo después de Mission Control) aunque esté oculto.
+        let dockHides = UserDefaults(suiteName: "com.apple.dock")?.bool(forKey: "autohide") ?? false
         let screens = NSScreen.screens.map { s -> CGRect in
-            let v = s.visibleFrame
-            return CGRect(x: v.minX, y: top - v.maxY, width: v.width, height: v.height)
+            let v = s.visibleFrame, f = s.frame
+            let area = dockHides ? CGRect(x: f.minX, y: f.minY, width: f.width, height: v.maxY - f.minY) : v
+            return CGRect(x: area.minX, y: top - area.maxY, width: area.width, height: area.height)
         }
         let me = getpid()
         let pids = Set(NSWorkspace.shared.runningApplications

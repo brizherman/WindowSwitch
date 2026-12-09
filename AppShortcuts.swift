@@ -107,6 +107,10 @@ enum WindowShortcuts {
     static var move = load("moveHotkey") ?? defaultMove { didSet { save(move, "moveHotkey") } }
     static let defaultRetile = Hotkey(key: 17, name: "T", cmd: .right, opt: .right, ctrl: false, shift: false)
     static var retile = load("retileHotkey") ?? defaultRetile { didSet { save(retile, "retileHotkey") } }
+    static let defaultArrange = Hotkey(key: 2, name: "D", cmd: .right, opt: .right, ctrl: false, shift: false)
+    static var arrange = load("arrangeHotkey") ?? defaultArrange { didSet { save(arrange, "arrangeHotkey") } }
+    // Atajos con cualquier tecla (no Tab ni 1–5).
+    static let anyKeyKinds: Set<String> = ["retile", "arrange"]
     // macOS no distingue lados en sus atajos, así que Go to Desktop no los guarda.
     static var desktop = load("desktopHotkey") ?? defaultDesktop { didSet { save(desktop, "desktopHotkey"); applyDesktop() } }
     static func applyDesktop() {
@@ -163,6 +167,15 @@ final class DesktopStore {
     var enabled: Bool {
         get { UserDefaults.standard.object(forKey: "setupDesktops") as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: "setupDesktops") }
+    }
+    // Escritorio para las apps que no están en la lista (0 = no moverlas).
+    var othersDesktop: Int {
+        get { UserDefaults.standard.object(forKey: "otherAppsDesktop") as? Int ?? 5 }
+        set { UserDefaults.standard.set(newValue, forKey: "otherAppsDesktop") }
+    }
+    var arrangeAtLaunch: Bool {
+        get { UserDefaults.standard.object(forKey: "arrangeAtLaunch") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "arrangeAtLaunch") }
     }
     // Apaga "Automatically rearrange Spaces based on most recent use" para que el escritorio 2 siga siendo el 2.
     var keepOrder: Bool {
@@ -380,6 +393,7 @@ enum ConflictChecker {
             list += [(WindowShortcuts.switcher, "WindowSwitch: Switch Windows"), (reverse, "WindowSwitch: Switch Windows (back)")]
         }
         if skip != "retile" { list.append((WindowShortcuts.retile, "WindowSwitch: Retile Now")) }
+        if skip != "arrange" { list.append((WindowShortcuts.arrange, "WindowSwitch: Arrange Desktops")) }
         if skip != "move", UserDefaults.standard.object(forKey: "moveToDesktop") as? Bool ?? true {
             list += WindowShortcuts.digits(WindowShortcuts.move).map { ($0, "WindowSwitch: Move Window to Desktop \($0.name)") }
         }
@@ -585,11 +599,12 @@ final class ShortcutsWindow: NSObject {
             ("Switch Windows", "switcher", WindowShortcuts.switcher, "Hold, press Tab; ⇧ back, Esc cancels"),
             ("Move Window to Desktop", "move", WindowShortcuts.move, moveOn ? "Creates the desktop if missing" : "Off (turn on in the ⇥ menu)"),
             ("Retile Now", "retile", WindowShortcuts.retile, "Re-tiles the windows of this desktop"),
+            ("Arrange Desktops", "arrange", WindowShortcuts.arrange, "Moves windows to their desktops; Esc stops"),
             ("Go to Desktop", "desktop", WindowShortcuts.desktop, "macOS Switch to Desktop 1–5")]
         for (title, kind, hotkey, note) in rows {
             let shortcut = recorder(hotkey)
             shortcut.allowsClear = false
-            shortcut.hint = kind == "switcher" ? "Hold modifiers + Tab" : (kind == "retile" ? "Add ⌘, ⌥ or ⌃" : "Hold modifiers + 1–5")
+            shortcut.hint = kind == "switcher" ? "Hold modifiers + Tab" : (WindowShortcuts.anyKeyKinds.contains(kind) ? "Add ⌘, ⌥ or ⌃" : "Hold modifiers + 1–5")
             shortcut.accept = { h in ShortcutsWindow.normalize(h, kind) }
             shortcut.onRecord = { [weak self] h in if let h = h { self?.assignWindow(h, kind) } }
             stack.addArrangedSubview(row([label(title, width: appColumn), shortcut, label(note, size: 12, color: .secondaryLabelColor)]))
@@ -635,9 +650,17 @@ final class ShortcutsWindow: NSObject {
         let keepOrder = NSButton(checkboxWithTitle: "Keep Desktops in Order", target: self, action: #selector(toggleKeepOrder(_:)))
         keepOrder.state = DesktopStore.shared.keepOrder ? .on : .off
         keepOrder.toolTip = "Turns off macOS \"Automatically rearrange Spaces based on most recent use\" (restarts the Dock once)."
-        let desktopsRow = row([addDesktop, atLaunch, keepOrder, label("Opens each app on its desktop if it isn't running. Up to 5.", size: 11, color: .secondaryLabelColor)])
+        let desktopsRow = row([addDesktop, atLaunch, label("Opens each app on its desktop if it isn't running. Up to 5.", size: 11, color: .secondaryLabelColor)])
         stack.addArrangedSubview(desktopsRow)
         stack.setCustomSpacing(16, after: stack.arrangedSubviews[stack.arrangedSubviews.count - 2])
+        let others = NSPopUpButton(frame: .zero, pullsDown: false)
+        others.addItems(withTitles: (1...DesktopStore.maxDesktops).map { "Desktop \($0)" } + ["Leave Alone"])
+        let current = DesktopStore.shared.othersDesktop
+        others.selectItem(at: current >= 1 && current <= DesktopStore.maxDesktops ? current - 1 : DesktopStore.maxDesktops)
+        others.target = self; others.action = #selector(changeOthers(_:))
+        let arrangeLaunch = NSButton(checkboxWithTitle: "Arrange at Launch", target: self, action: #selector(toggleArrangeAtLaunch(_:)))
+        arrangeLaunch.state = DesktopStore.shared.arrangeAtLaunch ? .on : .off
+        stack.addArrangedSubview(row([label("Other Apps:"), others, arrangeLaunch, keepOrder]))
 
         let container = NSView()
         container.addSubview(stack)
@@ -657,7 +680,7 @@ final class ShortcutsWindow: NSObject {
             guard h.key == 48, !h.shift else { return nil }
             return h
         }
-        if kind == "retile" { return h }
+        if WindowShortcuts.anyKeyKinds.contains(kind) { return h }
         guard digitKeys.contains(h.key) else { return nil }
         h.key = digitKeys[0]; h.name = "1–5"
         if kind == "desktop" {
@@ -701,7 +724,7 @@ final class ShortcutsWindow: NSObject {
             rebuild(); return
         }
         var keys = [h]
-        if kind == "switcher" { var back = h; back.shift = true; keys.append(back) } else if kind != "retile" { keys = WindowShortcuts.digits(h) }
+        if kind == "switcher" { var back = h; back.shift = true; keys.append(back) } else if !WindowShortcuts.anyKeyKinds.contains(kind) { keys = WindowShortcuts.digits(h) }
         ConflictChecker.check(keys, skip: kind) { [weak self] conflicts in
             guard let self = self else { return }
             if self.confirm("\(h.display) is already in use", conflicts, "If you use it anyway, WindowSwitch will use it instead.") {
@@ -709,6 +732,7 @@ final class ShortcutsWindow: NSObject {
                 case "switcher": WindowShortcuts.switcher = h
                 case "move": WindowShortcuts.move = h
                 case "retile": WindowShortcuts.retile = h
+                case "arrange": WindowShortcuts.arrange = h
                 default: WindowShortcuts.desktop = h
                 }
             }
@@ -720,6 +744,7 @@ final class ShortcutsWindow: NSObject {
         WindowShortcuts.switcher = WindowShortcuts.defaultSwitcher
         WindowShortcuts.move = WindowShortcuts.defaultMove
         WindowShortcuts.retile = WindowShortcuts.defaultRetile
+        WindowShortcuts.arrange = WindowShortcuts.defaultArrange
         WindowShortcuts.desktop = WindowShortcuts.defaultDesktop
         rebuild()
     }
@@ -765,6 +790,11 @@ final class ShortcutsWindow: NSObject {
         DesktopStore.shared.items[sender.tag].command = sender.stringValue.trimmingCharacters(in: .whitespaces)
     }
     @objc func toggleSetupDesktops(_ sender: NSButton) { DesktopStore.shared.enabled = sender.state == .on }
+    @objc func toggleArrangeAtLaunch(_ sender: NSButton) { DesktopStore.shared.arrangeAtLaunch = sender.state == .on }
+    @objc func changeOthers(_ sender: NSPopUpButton) {
+        let i = sender.indexOfSelectedItem
+        DesktopStore.shared.othersDesktop = i < DesktopStore.maxDesktops ? i + 1 : 0
+    }
     @objc func toggleKeepOrder(_ sender: NSButton) {
         let keep = sender.state == .on
         DesktopStore.shared.keepOrder = keep

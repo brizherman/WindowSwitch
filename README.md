@@ -60,3 +60,9 @@ Omarchy-style automatic tiling, on by default (⇥ menu > Tile Windows to turn i
 - Apps that aren't installed are skipped. Command works only for Ghostty (passed as `-e`); the command is looked up in /opt/homebrew/bin, /usr/local/bin, ~/.local/bin and ~/.cargo/bin.
 - **Keep Desktops in Order** (on by default) turns off macOS "Automatically rearrange Spaces based on most recent use" (`com.apple.dock mru-spaces`), so desktop 2 stays desktop 2. Changing it restarts the Dock once; unchecking turns the macOS setting back on.
 - Uses the Go to Desktop shortcut and needs Accessibility. Main display only. Turn off with the Set Up Desktops at Launch checkbox.
+
+## Arrange Desktops
+⇥ menu > Arrange Desktops, or right ⌘⌥ + D (editable in Window Shortcuts). Moves every window to its app's desktop from the Desktops list (all windows of that app). Windows of other apps go to **Other Apps** (default Desktop 5; Leave Alone to skip them). Missing desktops are created.
+- **Arrange at Launch** (on by default) runs it after Set Up Desktops when WindowSwitch starts, then returns to desktop 1.
+- One window at a time with the Move Window trick (~1.5 s each): the screen jumps between desktops; don't touch anything. Esc stops.
+- Skips minimized, hidden and full-screen windows. Main display, desktops 1–5 only.

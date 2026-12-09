@@ -87,6 +87,9 @@ final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let retile = NSMenuItem(title: "Retile Now", action: #selector(retileNow), keyEquivalent: "")
         retile.target = self
         menu.addItem(retile)
+        let arrangeItem = NSMenuItem(title: "Arrange Desktops", action: #selector(arrangeDesktops), keyEquivalent: "")
+        arrangeItem.target = self
+        menu.addItem(arrangeItem)
         let shortcuts = NSMenuItem(title: "App Shortcuts…", action: #selector(showShortcuts), keyEquivalent: "")
         shortcuts.target = self
         menu.addItem(shortcuts)
@@ -107,9 +110,19 @@ final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Tiler.shared.start()
         if moveEnabled { let mods = WindowShortcuts.desktop.systemModifiers; moveQueue.async { setupDesktopShortcuts(mods) } }
         if DesktopStore.shared.keepOrder { moveQueue.async { applySpaceOrder(keep: true) } }
-        if DesktopStore.shared.enabled, AXIsProcessTrusted() {
-            let items = DesktopStore.shared.items, mods = WindowShortcuts.desktop.systemModifiers, flags = WindowShortcuts.desktop.cgFlags
-            moveQueue.async { [weak self] in self?.setUpDesktops(items, modifiers: mods, flags: flags) }
+        let store = DesktopStore.shared, setUp = store.enabled, arrangeOn = store.arrangeAtLaunch
+        if setUp || arrangeOn, AXIsProcessTrusted() {
+            let items = store.items, others = store.othersDesktop, mods = WindowShortcuts.desktop.systemModifiers, flags = WindowShortcuts.desktop.cgFlags
+            if arrangeOn { arranging = true; arrangeCancelled = false }
+            moveQueue.async { [weak self] in
+                if setUp { self?.setUpDesktops(items, modifiers: mods, flags: flags) }
+                if arrangeOn {
+                    setupDesktopShortcuts(mods)
+                    if !setUp { sleep(3) }
+                    self?.arrange(items, others: others, flags: flags, returnTo: 1)
+                    DispatchQueue.main.async { self?.arranging = false }
+                }
+            }
         }
     }
     // MARK: Escritorios al arrancar
@@ -141,6 +154,78 @@ final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
             usleep(500_000)
         }
         SpaceJumper.go(to: 1, flags: flags)
+    }
+    // MARK: Arrange Desktops
+    var arranging = false
+    var arrangeCancelled = false
+    @objc func arrangeDesktops() {
+        guard !arranging, AXIsProcessTrusted() else { NSSound.beep(); return }
+        arranging = true; arrangeCancelled = false
+        let items = DesktopStore.shared.items, others = DesktopStore.shared.othersDesktop, flags = WindowShortcuts.desktop.cgFlags
+        moveQueue.async { [weak self] in
+            self?.arrange(items, others: others, flags: flags, returnTo: nil)
+            DispatchQueue.main.async { self?.arranging = false }
+        }
+    }
+    // IDs de los escritorios normales de la pantalla principal, en orden.
+    func mainSpaceIDs() -> [Int] {
+        let uuid = CGDisplayCreateUUIDFromDisplayID(CGMainDisplayID()).map { CFUUIDCreateString(nil, $0.takeRetainedValue()) as String } ?? ""
+        guard let list = CGSCopyManagedDisplaySpaces(CGSMainConnectionID()) as? [[String: Any]], !list.isEmpty else { return [] }
+        let entry = list.first { ($0["Display Identifier"] as? String) == uuid } ?? list[0]
+        return (entry["Spaces"] as? [[String: Any]] ?? []).filter { ($0["type"] as? Int) == 0 }.compactMap { $0["ManagedSpaceID"] as? Int }
+    }
+    // Manda cada ventana al escritorio de su app (sección Desktops); las de otras apps, al de sobras (0 = no tocarlas).
+    // Una ventana a la vez, agrupadas por escritorio de origen para saltar lo menos posible. Esc cancela.
+    func arrange(_ items: [DesktopApp], others: Int, flags: CGEventFlags, returnTo: Int?) {
+        let start = SpaceJumper.currentDesktop()
+        var target: [String: Int] = [:]
+        for (i, item) in items.enumerated() where i < digitKeys.count && target[item.bundleID] == nil { target[item.bundleID] = i + 1 }
+        let me = getpid()
+        let apps = DispatchQueue.main.sync {
+            NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular && !$0.isTerminated && !$0.isHidden && $0.processIdentifier != me }
+        }
+        let spaces = mainSpaceIDs()
+        struct Job { let app: NSRunningApplication; let window: Int; let from: Int; let to: Int }
+        var jobs: [Job] = []
+        for app in apps {
+            let to = target[app.bundleIdentifier ?? ""] ?? others
+            guard to >= 1, to <= digitKeys.count else { continue }
+            for w in SpaceJumper.windows(of: app.processIdentifier) {
+                guard let s = w.space, let i = spaces.firstIndex(of: s), i < digitKeys.count, i + 1 != to else { continue }
+                jobs.append(Job(app: app, window: w.id, from: i + 1, to: to))
+            }
+        }
+        if !jobs.isEmpty, let needed = jobs.map({ $0.to }).max() {
+            if spaces.count < needed { _ = addDesktops(needed - spaces.count) }
+            if mainSpaceIDs().count >= needed {
+                for job in jobs.sorted(by: { $0.from < $1.from }) {
+                    if DispatchQueue.main.sync(execute: { arrangeCancelled }) { break }
+                    if SpaceJumper.currentDesktop() != job.from { SpaceJumper.go(to: job.from, flags: flags); usleep(500_000) }
+                    guard focus(job.app, window: job.window) else { continue }
+                    _ = performMove(app: job.app, desktop: job.to)
+                    usleep(300_000)
+                }
+            } else { DispatchQueue.main.async { NSSound.beep() } }
+        }
+        if let back = returnTo ?? start, SpaceJumper.currentDesktop() != back { SpaceJumper.go(to: back, flags: flags) }
+    }
+    // Trae al frente esa ventana concreta (debe estar en el escritorio actual). false si no se puede mover.
+    func focus(_ app: NSRunningApplication, window id: Int) -> Bool {
+        let ax = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(ax, 0.5)
+        guard let windows = attribute(ax, kAXWindowsAttribute) as? [AXUIElement],
+              let window = windows.first(where: { var wid: CGWindowID = 0; return _AXUIElementGetWindow($0, &wid) == .success && Int(wid) == id }),
+              attribute(window, kAXMinimizedAttribute) as? Bool != true, attribute(window, "AXFullScreen") as? Bool != true else { return false }
+        for _ in 0..<20 {
+            if NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier { break }
+            DispatchQueue.main.sync { _ = app.activate(options: []) }
+            usleep(50_000)
+        }
+        AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
+        AXUIElementSetAttributeValue(ax, kAXFocusedWindowAttribute as CFString, window)
+        AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+        usleep(250_000)
+        return true
     }
     func launch(_ item: DesktopApp) {
         let config = NSWorkspace.OpenConfiguration()
@@ -222,6 +307,8 @@ final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
         usleep(700_000)
         mouse(.leftMouseUp)
         CGWarpMouseCursorPosition(original)
+        // Tile Windows reacomodó al cambiar de escritorio mientras la ventana seguía arrastrada: otra vez, ya suelta.
+        DispatchQueue.main.async { Tiler.shared.schedule(0.3) }
         return true
     }
     // Escritorios normales (sin apps en pantalla completa) de la pantalla donde está la ventana.
@@ -357,6 +444,14 @@ final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !active && type == .keyDown, let shortcut = AppShortcutStore.shared.match(key, event.flags) {
             swallowedKeys.insert(key)
             if event.getIntegerValueField(.keyboardEventAutorepeat) == 0 { AppLauncher.launch(shortcut) }
+            return nil
+        }
+        // Esc detiene Arrange Desktops.
+        if arranging && type == .keyDown && key == 53 { arrangeCancelled = true; return nil }
+        // Arrange Desktops (por defecto ⌘⌥ derechos + D).
+        if !active && type == .keyDown, WindowShortcuts.arrange.matches(key, event.flags) {
+            swallowedKeys.insert(key)
+            if event.getIntegerValueField(.keyboardEventAutorepeat) == 0 { DispatchQueue.main.async { [weak self] in self?.arrangeDesktops() } }
             return nil
         }
         // Retile Now (por defecto ⌘⌥ derechos + T): reacomoda las ventanas del escritorio actual.

@@ -321,9 +321,19 @@ final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         usleep(700_000)
         mouse(.leftMouseUp)
+        // El punto de agarre puede caer sobre un menú que se abre al pasar el mouse (el lateral de WhatsApp).
+        // Antes de regresar el puntero, lo desliza con movimientos reales a la mitad derecha de la ventana para que la app lo cierre.
+        if let moved = frameOf(window) {
+            let target = CGPoint(x: moved.minX + moved.width * 0.75, y: moved.midY)
+            for step in 1...8 {
+                let t = CGFloat(step) / 8
+                let p = CGPoint(x: grip.x + (target.x - grip.x) * t, y: grip.y + (target.y - grip.y) * t)
+                let e = CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: p, mouseButton: .left)
+                e?.flags = []; e?.post(tap: .cghidEventTap)
+                usleep(12_000)
+            }
+        }
         CGWarpMouseCursorPosition(original)
-        // El salto del puntero no avisa a la app que el mouse se fue; un movimiento real cierra menús que se abren al pasar el mouse (WhatsApp).
-        CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: original, mouseButton: .left)?.post(tap: .cghidEventTap)
         // Tile Windows reacomodó al cambiar de escritorio mientras la ventana seguía arrastrada: otra vez, ya suelta.
         DispatchQueue.main.async { Tiler.shared.schedule(0.3) }
         return true

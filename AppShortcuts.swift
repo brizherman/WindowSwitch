@@ -100,7 +100,7 @@ var shortcutRecording = false
 enum WindowShortcuts {
     static let defaultSwitcher = Hotkey(key: 48, name: "Tab", cmd: .any, opt: .none, ctrl: false, shift: false)
     static let defaultMove = Hotkey(key: 18, name: "1–5", cmd: .right, opt: .right, ctrl: false, shift: false)
-    static let defaultDesktop = Hotkey(key: 18, name: "1–5", cmd: .none, opt: .none, ctrl: true, shift: false)
+    static let defaultDesktop = Hotkey(key: 18, name: "1–5", cmd: .none, opt: .any, ctrl: false, shift: false)
     static func load(_ key: String) -> Hotkey? { UserDefaults.standard.data(forKey: key).flatMap { try? JSONDecoder().decode(Hotkey.self, from: $0) } }
     static func save(_ h: Hotkey, _ key: String) { if let d = try? JSONEncoder().encode(h) { UserDefaults.standard.set(d, forKey: key) } }
     static var switcher = load("switcherHotkey") ?? defaultSwitcher { didSet { save(switcher, "switcherHotkey") } }
@@ -123,17 +123,54 @@ final class AppShortcutStore {
         } else {
             func right(_ key: Int64, _ name: String) -> Hotkey { Hotkey(key: key, name: name, cmd: .right, opt: .right, ctrl: false, shift: false) }
             let defaults: [(String, String, Hotkey, Bool)] = [
-                ("com.mitchellh.ghostty", "/Applications/Ghostty.app", right(36, "Return"), true),
-                ("com.google.Chrome", "/Applications/Google Chrome.app", right(11, "B"), false),
-                ("com.microsoft.VSCode", "/Applications/Visual Studio Code.app", right(45, "N"), false),
-                ("md.obsidian", "/Applications/Obsidian.app", right(31, "O"), false),
-                ("com.apple.finder", "/System/Library/CoreServices/Finder.app", right(3, "F"), false)]
+                ("com.mitchellh.ghostty", "/Applications/Ghostty.app", Hotkey(key: 36, name: "Return", cmd: .left, opt: .none, ctrl: false, shift: false), true),
+                ("com.google.Chrome", "/Applications/Google Chrome.app", right(11, "B"), true),
+                ("com.microsoft.VSCode", "/Applications/Visual Studio Code.app", right(45, "N"), true),
+                ("md.obsidian", "/Applications/Obsidian.app", right(31, "O"), true),
+                ("com.apple.finder", "/System/Library/CoreServices/Finder.app", right(3, "F"), true)]
             items = defaults.map { AppShortcut(bundleID: $0.0, path: $0.1, hotkey: $0.2, newWindow: $0.3) }
             save()
         }
     }
     func save() { if let data = try? JSONEncoder().encode(items) { UserDefaults.standard.set(data, forKey: "appShortcuts") } }
     func match(_ key: Int64, _ flags: CGEventFlags) -> AppShortcut? { items.first { $0.hotkey?.matches(key, flags) == true } }
+}
+
+// MARK: Escritorios al arrancar
+
+// Una app por escritorio (1–5). command solo se usa con Ghostty: lo ejecuta al abrir (-e).
+struct DesktopApp: Codable {
+    var bundleID: String
+    var path: String
+    var command: String
+    var url: URL { NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) ?? URL(fileURLWithPath: path) }
+    var name: String { FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: "") }
+    var installed: Bool { NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) != nil || FileManager.default.fileExists(atPath: path) }
+    var acceptsCommand: Bool { bundleID == "com.mitchellh.ghostty" }
+}
+
+final class DesktopStore {
+    static let shared = DesktopStore()
+    static let maxDesktops = 5
+    static let defaults = [
+        DesktopApp(bundleID: "com.mitchellh.ghostty", path: "/Applications/Ghostty.app", command: "herdr"),
+        DesktopApp(bundleID: "net.whatsapp.WhatsApp", path: "/Applications/WhatsApp.app", command: ""),
+        DesktopApp(bundleID: "com.google.Chrome", path: "/Applications/Google Chrome.app", command: ""),
+        DesktopApp(bundleID: "com.microsoft.Outlook", path: "/Applications/Microsoft Outlook.app", command: "")]
+    var items: [DesktopApp] { didSet { save() } }
+    var enabled: Bool {
+        get { UserDefaults.standard.object(forKey: "setupDesktops") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "setupDesktops") }
+    }
+    init() {
+        if let data = UserDefaults.standard.data(forKey: "desktopApps"), let saved = try? JSONDecoder().decode([DesktopApp].self, from: data) {
+            items = saved
+        } else {
+            items = DesktopStore.defaults
+            save()
+        }
+    }
+    func save() { if let data = try? JSONEncoder().encode(items) { UserDefaults.standard.set(data, forKey: "desktopApps") } }
 }
 
 // MARK: Abrir apps
@@ -553,6 +590,43 @@ final class ShortcutsWindow: NSObject {
         stack.addArrangedSubview(restoreRow)
         stack.setCustomSpacing(16, after: stack.arrangedSubviews[stack.arrangedSubviews.count - 2])
 
+        let line2 = NSBox(); line2.boxType = .separator
+        stack.addArrangedSubview(line2)
+        line2.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        stack.setCustomSpacing(28, after: restoreRow)
+        stack.setCustomSpacing(28, after: line2)
+
+        // Sección 3: escritorios al arrancar
+        let desktopsTitle = label("Desktops", bold: true, size: 15)
+        stack.addArrangedSubview(desktopsTitle)
+        stack.setCustomSpacing(8, after: desktopsTitle)
+        stack.addArrangedSubview(row([label("Desktop", color: .secondaryLabelColor, width: 60), label("App", color: .secondaryLabelColor, width: appColumn + 80),
+                                      label("Command (Ghostty only)", color: .secondaryLabelColor, width: modeColumn + 48)]))
+        for (index, item) in DesktopStore.shared.items.enumerated() {
+            let icon = NSImageView(image: NSWorkspace.shared.icon(forFile: item.url.path))
+            icon.widthAnchor.constraint(equalToConstant: 22).isActive = true
+            icon.heightAnchor.constraint(equalToConstant: 22).isActive = true
+            let name = label(item.installed ? item.name : "\(item.name) (not installed)", color: item.installed ? .labelColor : .secondaryLabelColor)
+            let app = fixed(row([icon, name], spacing: 8), appColumn)
+            let change = NSButton(title: "Change…", target: self, action: #selector(changeDesktopApp(_:)))
+            change.tag = index
+            let command = NSTextField(string: item.command)
+            command.placeholderString = item.acceptsCommand ? "e.g. herdr" : ""
+            command.isEnabled = item.acceptsCommand
+            command.tag = index; command.target = self; command.action = #selector(changeCommand(_:))
+            command.delegate = self
+            let remove = NSButton(title: "Remove", target: self, action: #selector(removeDesktop(_:)))
+            remove.tag = index
+            stack.addArrangedSubview(row([label("\(index + 1)", width: 60), app, fixed(change, 68), fixed(command, modeColumn + 48), remove]))
+        }
+        let addDesktop = NSButton(title: "Add Desktop…", target: self, action: #selector(addDesktopApp))
+        addDesktop.isEnabled = DesktopStore.shared.items.count < DesktopStore.maxDesktops
+        let atLaunch = NSButton(checkboxWithTitle: "Set Up Desktops at Launch", target: self, action: #selector(toggleSetupDesktops(_:)))
+        atLaunch.state = DesktopStore.shared.enabled ? .on : .off
+        let desktopsRow = row([addDesktop, atLaunch, label("Opens each app on its desktop if it isn't running. Up to 5.", size: 11, color: .secondaryLabelColor)])
+        stack.addArrangedSubview(desktopsRow)
+        stack.setCustomSpacing(16, after: stack.arrangedSubviews[stack.arrangedSubviews.count - 2])
+
         let container = NSView()
         container.addSubview(stack)
         NSLayoutConstraint.activate([
@@ -643,13 +717,44 @@ final class ShortcutsWindow: NSObject {
         AppShortcutStore.shared.items.remove(at: sender.tag)
         rebuild()
     }
-    @objc func add() {
+    func pickApp() -> (id: String, path: String)? {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.application]
         panel.directoryURL = URL(fileURLWithPath: "/Applications")
         panel.allowsMultipleSelection = false
-        guard panel.runModal() == .OK, let url = panel.url, let bundle = Bundle(url: url), let id = bundle.bundleIdentifier else { return }
-        AppShortcutStore.shared.items.append(AppShortcut(bundleID: id, path: url.path, hotkey: nil, newWindow: false))
+        guard panel.runModal() == .OK, let url = panel.url, let bundle = Bundle(url: url), let id = bundle.bundleIdentifier else { return nil }
+        return (id, url.path)
+    }
+    @objc func add() {
+        guard let app = pickApp() else { return }
+        AppShortcutStore.shared.items.append(AppShortcut(bundleID: app.id, path: app.path, hotkey: nil, newWindow: false))
         rebuild()
+    }
+    @objc func addDesktopApp() {
+        guard DesktopStore.shared.items.count < DesktopStore.maxDesktops, let app = pickApp() else { return }
+        DesktopStore.shared.items.append(DesktopApp(bundleID: app.id, path: app.path, command: ""))
+        rebuild()
+    }
+    @objc func changeDesktopApp(_ sender: NSButton) {
+        guard DesktopStore.shared.items.indices.contains(sender.tag), let app = pickApp() else { return }
+        DesktopStore.shared.items[sender.tag] = DesktopApp(bundleID: app.id, path: app.path, command: "")
+        rebuild()
+    }
+    @objc func removeDesktop(_ sender: NSButton) {
+        guard DesktopStore.shared.items.indices.contains(sender.tag) else { return }
+        DesktopStore.shared.items.remove(at: sender.tag)
+        rebuild()
+    }
+    @objc func changeCommand(_ sender: NSTextField) {
+        guard DesktopStore.shared.items.indices.contains(sender.tag) else { return }
+        DesktopStore.shared.items[sender.tag].command = sender.stringValue.trimmingCharacters(in: .whitespaces)
+    }
+    @objc func toggleSetupDesktops(_ sender: NSButton) { DesktopStore.shared.enabled = sender.state == .on }
+}
+
+// Guarda el comando mientras se escribe (sin tener que pulsar Return).
+extension ShortcutsWindow: NSTextFieldDelegate {
+    func controlTextDidChange(_ note: Notification) {
+        if let field = note.object as? NSTextField { changeCommand(field) }
     }
 }

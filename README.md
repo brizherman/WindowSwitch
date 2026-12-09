@@ -14,6 +14,7 @@
 - **Tile Windows:** automatic tiling with margins, like Omarchy.
 - **App Shortcuts:** open or focus apps with right ⌘⌥ + a key.
 - **Move Window to Desktop:** right ⌘⌥ + 1…5.
+- **Desktops at launch:** opens your apps, each on its own desktop, when WindowSwitch starts.
 
 Native Swift/AppKit. No dependencies, networking, screenshots, polling or updater. Menu bar ⇥ for settings, permissions and Quit (quitting restores the normal Command+Tab).
 
@@ -27,15 +28,15 @@ The app is signed locally (ad hoc), not notarized.
 
 ## Move window to desktop
 Right ⌘ + right ⌥ + 1…5 moves the focused window to that desktop (left ⌘⌥ + number is passed through to apps). If the desktop does not exist, WindowSwitch opens Mission Control, presses "+" and closes it.
-- How: on first launch the app enables macOS "Switch to Desktop 1…5" as Control+1…5 (also usable by hand to jump between desktops) (applied with `activateSettings -u`, no logout). To move, it holds a synthetic click on an empty spot of the title bar, sends that shortcut and releases (same trick as dragging a window while switching desktops).
+- How: on first launch the app enables macOS "Switch to Desktop 1…5" as Option+1…5 (changeable in App Shortcuts…; Option+number then no longer types ¡ ™ £ ¢ ∞) (also usable by hand to jump between desktops) (applied with `activateSettings -u`, no logout). To move, it holds a synthetic click on an empty spot of the title bar, sends that shortcut and releases (same trick as dragging a window while switching desktops).
 - Reads the desktop list with the private, read-only `CGSCopyManagedDisplaySpaces`; no SIP changes.
 - Toggle in the ⇥ menu: Move Window to Desktop. Turning it off does not remove the macOS shortcuts (System Settings > Keyboard > Keyboard Shortcuts > Mission Control).
 - Limits: not for full-screen windows; beeps if no safe title-bar spot is found; multiple displays untested.
 
 ## App shortcuts
 ⇥ menu > App Shortcuts… opens a window with two sections:
-- **App Shortcuts** (editable): app, shortcut and what to do if it is already open (Bring to Front, or New Window, which sends ⌘N). Add App… / Remove; click a shortcut and press new keys (Esc cancels, Delete clears). Defaults: right ⌘⌥ + Return Ghostty (new window), B Chrome, N VS Code, O Obsidian, F Finder.
-- **Window Shortcuts** (editable modifiers, fixed key): Switch Windows (⌘ + Tab), Move Window to Desktop (right ⌘⌥ + 1–5), Go to Desktop (⌃ + 1–5, written to macOS Switch to Desktop and used internally by Move). Move and Go to Desktop must differ. Restore Defaults resets them. Recording ⌘Tab itself is caught by macOS; use Restore Defaults to get it back.
+- **App Shortcuts** (editable): app, shortcut and what to do if it is already open (Bring to Front, or New Window, which sends ⌘N). Add App… / Remove; click a shortcut and press new keys (Esc cancels, Delete clears). Defaults (all New Window): left ⌘ + Return Ghostty, right ⌘⌥ + B Chrome, N VS Code, O Obsidian, F Finder.
+- **Window Shortcuts** (editable modifiers, fixed key): Switch Windows (⌘ + Tab), Move Window to Desktop (right ⌘⌥ + 1–5), Go to Desktop (⌥ + 1–5, written to macOS Switch to Desktop and used internally by Move). Move and Go to Desktop must differ. Restore Defaults resets them. Recording ⌘Tab itself is caught by macOS; use Restore Defaults to get it back.
 - Left/right ⌘ and ⌥ are told apart, so right ⌘⌥ B opens Chrome while left ⌘⌥ B still reaches the frontmost app.
 - When recording, it warns if the combination is already used by: another row, WindowSwitch itself, macOS system shortcuts, another app's global hotkey (Carbon exclusive registration test) or a menu item of a running app (Accessibility). Shortcuts of closed apps or ones not shown in menus cannot be detected.
 - Note: "New Window (⌘N)" is a new file/note in some apps (VS Code uses ⇧⌘N for a new window).
@@ -49,3 +50,10 @@ Omarchy-style automatic tiling, on by default (⇥ menu > Tile Windows to turn i
 - No polling: it reacts to macOS notifications (window created/closed/minimized, app launched/quit/hidden, desktop or display change).
 - Uses the private, read-only `_AXUIElementGetWindow` to match Accessibility windows with on-screen windows.
 - Limits: a window moved by hand is re-tiled on the next event; apps with a minimum size may overlap when many windows are open; multiple displays untested.
+
+## Desktops at launch
+⇥ menu > App Shortcuts… > **Desktops**: one app per desktop (up to 5). Add Desktop…, Change…, Remove. Defaults: 1 Ghostty running `herdr`, 2 WhatsApp, 3 Google Chrome, 4 Microsoft Outlook.
+- When WindowSwitch starts (login, restart or opening it by hand), it waits 3 s, creates missing desktops (Mission Control opens briefly), goes to each desktop, opens its app and waits for its window, then returns to desktop 1. Don't touch the keyboard or mouse meanwhile.
+- Only apps that are **not already running** are opened, so reopening WindowSwitch never duplicates windows. A running app is not moved.
+- Apps that aren't installed are skipped. Command works only for Ghostty (passed as `-e`); the command is looked up in /opt/homebrew/bin, /usr/local/bin, ~/.local/bin and ~/.cargo/bin.
+- Uses the Go to Desktop shortcut and needs Accessibility. Main display only. Turn off with the Set Up Desktops at Launch checkbox.

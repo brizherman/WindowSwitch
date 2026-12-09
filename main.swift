@@ -103,6 +103,62 @@ final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
         enable(prompt: true)
         Tiler.shared.start()
         if moveEnabled { let mods = WindowShortcuts.desktop.systemModifiers; moveQueue.async { setupDesktopShortcuts(mods) } }
+        if DesktopStore.shared.enabled, AXIsProcessTrusted() {
+            let items = DesktopStore.shared.items, mods = WindowShortcuts.desktop.systemModifiers, flags = WindowShortcuts.desktop.cgFlags
+            moveQueue.async { [weak self] in self?.setUpDesktops(items, modifiers: mods, flags: flags) }
+        }
+    }
+    // MARK: Escritorios al arrancar
+    // Crea los escritorios que falten en la pantalla principal y abre en cada uno su app, solo si no está abierta. Termina en el 1.
+    func setUpDesktops(_ items: [DesktopApp], modifiers: Int, flags: CGEventFlags) {
+        func missing() -> [(offset: Int, element: DesktopApp)] {
+            items.enumerated().filter { $0.offset < digitKeys.count && $0.element.installed &&
+                NSRunningApplication.runningApplications(withBundleIdentifier: $0.element.bundleID).isEmpty }
+        }
+        guard !missing().isEmpty else { return }
+        setupDesktopShortcuts(modifiers)
+        sleep(3) // deja que el Dock y las apps que macOS reabre al iniciar sesión terminen de arrancar
+        let pending = missing()
+        guard let last = pending.last?.offset else { return }
+        let screen = CGDisplayBounds(CGMainDisplayID())
+        if let spaces = desktops(at: screen), spaces.count < last + 1 { _ = addDesktops(last + 1 - spaces.count) }
+        let available = desktops(at: screen)?.count ?? 0
+        for (index, item) in pending where index < available {
+            guard NSRunningApplication.runningApplications(withBundleIdentifier: item.bundleID).isEmpty else { continue }
+            SpaceJumper.go(to: index + 1, flags: flags)
+            usleep(800_000)
+            launch(item)
+            // Espera su primera ventana en pantalla (hasta 15 s) antes de cambiar de escritorio, para que no aparezca en otro.
+            for _ in 0..<60 {
+                usleep(250_000)
+                if let app = NSRunningApplication.runningApplications(withBundleIdentifier: item.bundleID).first,
+                   SpaceJumper.windows(of: app.processIdentifier).contains(where: { $0.onscreen }) { break }
+            }
+            usleep(500_000)
+        }
+        SpaceJumper.go(to: 1, flags: flags)
+    }
+    func launch(_ item: DesktopApp) {
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = true
+        var parts = item.command.split(separator: " ").map(String.init)
+        if item.acceptsCommand, !parts.isEmpty {
+            parts[0] = Switcher.resolve(parts[0])
+            config.arguments = ["-e"] + parts
+        }
+        let done = DispatchSemaphore(value: 0)
+        NSWorkspace.shared.openApplication(at: item.url, configuration: config) { _, _ in done.signal() }
+        _ = done.wait(timeout: .now() + 10)
+    }
+    // Las apps abiertas al iniciar sesión no heredan el PATH de la terminal: busca el comando en las carpetas habituales.
+    static func resolve(_ command: String) -> String {
+        if command.contains("/") { return (command as NSString).expandingTildeInPath }
+        let home = NSHomeDirectory()
+        for dir in ["/opt/homebrew/bin", "/usr/local/bin", "\(home)/.local/bin", "\(home)/.cargo/bin", "/usr/bin", "/bin"] {
+            let path = "\(dir)/\(command)"
+            if FileManager.default.isExecutableFile(atPath: path) { return path }
+        }
+        return command
     }
     @objc func showShortcuts() { ShortcutsWindow.shared.show() }
     @objc func toggleTile(_ item: NSMenuItem) {

@@ -519,7 +519,7 @@ final class ShortcutsWindow: NSObject {
 
     func show() {
         if window == nil {
-            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 500), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 500), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
             w.title = "WindowSwitch Shortcuts"
             w.isReleasedWhenClosed = false
             window = w
@@ -599,7 +599,7 @@ final class ShortcutsWindow: NSObject {
             ("Switch Windows", "switcher", WindowShortcuts.switcher, "Hold, press Tab; ⇧ back, Esc cancels"),
             ("Move Window to Desktop", "move", WindowShortcuts.move, moveOn ? "Creates the desktop if missing" : "Off (turn on in the ⇥ menu)"),
             ("Retile Now", "retile", WindowShortcuts.retile, "Re-tiles the windows of this desktop"),
-            ("Arrange Desktops", "arrange", WindowShortcuts.arrange, "Moves windows to their desktops; Esc stops"),
+            ("Arrange Desktops", "arrange", WindowShortcuts.arrange, "Opens closed apps, sorts windows; Esc stops"),
             ("Go to Desktop", "desktop", WindowShortcuts.desktop, "macOS Switch to Desktop 1–5")]
         for (title, kind, hotkey, note) in rows {
             let shortcut = recorder(hotkey)
@@ -662,15 +662,40 @@ final class ShortcutsWindow: NSObject {
         arrangeLaunch.state = DesktopStore.shared.arrangeAtLaunch ? .on : .off
         stack.addArrangedSubview(row([label("Other Apps:"), others, arrangeLaunch, keepOrder]))
 
-        let container = NSView()
+        let container = FlippedView()
         container.addSubview(stack)
         NSLayoutConstraint.activate([
             stack.topAnchor.constraint(equalTo: container.topAnchor, constant: 24),
             stack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 28),
             stack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -28),
             stack.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -24)])
-        window.contentView = container
-        window.setContentSize(container.fittingSize)
+        let fit = container.fittingSize
+
+        // Todo el contenido va en un scroll: si no cabe en la pantalla, la ventana se limita a su alto y se desplaza.
+        let previous = (window.contentView as? NSScrollView)?.contentView.bounds.origin
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.drawsBackground = false
+        container.translatesAutoresizingMaskIntoConstraints = false
+        scroll.documentView = container
+        NSLayoutConstraint.activate([
+            container.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
+            container.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
+            container.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor)])
+        window.contentView = scroll
+
+        let screen = (window.screen ?? NSScreen.main)?.visibleFrame.height ?? 800
+        let chrome = window.frame.height - window.contentRect(forFrameRect: window.frame).height
+        let height = min(fit.height, max(200, screen - chrome))
+        window.contentMinSize = NSSize(width: fit.width, height: min(200, fit.height))
+        window.contentMaxSize = NSSize(width: fit.width, height: fit.height)
+        window.setContentSize(NSSize(width: fit.width, height: height))
+        if let previous = previous {
+            scroll.layoutSubtreeIfNeeded()
+            scroll.contentView.scroll(to: previous)
+            scroll.reflectScrolledClipView(scroll.contentView)
+        }
     }
 
     // Solo cuentan los modificadores: la tecla debe ser Tab (cambiar ventanas) o un número 1–5.
@@ -801,6 +826,9 @@ final class ShortcutsWindow: NSObject {
         delegate.moveQueue.async { applySpaceOrder(keep: keep) }
     }
 }
+
+// Vista con el origen arriba, para que el scroll empiece por la parte de arriba.
+final class FlippedView: NSView { override var isFlipped: Bool { true } }
 
 // Guarda el comando mientras se escribe (sin tener que pulsar Return).
 extension ShortcutsWindow: NSTextFieldDelegate {

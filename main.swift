@@ -118,7 +118,7 @@ final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let items = store.items, others = store.othersDesktop, mods = WindowShortcuts.desktop.systemModifiers, flags = WindowShortcuts.desktop.cgFlags
             if arrangeOn { arranging = true; arrangeCancelled = false }
             moveQueue.async { [weak self] in
-                if setUp { self?.setUpDesktops(items, modifiers: mods, flags: flags) }
+                if setUp { self?.setUpDesktops(items, modifiers: mods, flags: flags, atLogin: true) }
                 if arrangeOn {
                     setupDesktopShortcuts(mods)
                     if !setUp { sleep(3) }
@@ -129,21 +129,23 @@ final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
     // MARK: Escritorios al arrancar
-    // Crea los escritorios que falten en la pantalla principal y abre en cada uno su app, solo si no está abierta. Termina en el 1.
-    func setUpDesktops(_ items: [DesktopApp], modifiers: Int, flags: CGEventFlags) {
+    // Crea los escritorios que falten en la pantalla principal y abre en cada uno su app, solo si no está abierta.
+    // Al iniciar sesión espera a que macOS termine de arrancar y termina en el 1; desde el atajo se queda donde acabe (Arrange vuelve después).
+    func setUpDesktops(_ items: [DesktopApp], modifiers: Int, flags: CGEventFlags, atLogin: Bool) {
         func missing() -> [(offset: Int, element: DesktopApp)] {
             items.enumerated().filter { $0.offset < digitKeys.count && $0.element.installed &&
                 NSRunningApplication.runningApplications(withBundleIdentifier: $0.element.bundleID).isEmpty }
         }
         guard !missing().isEmpty else { return }
         setupDesktopShortcuts(modifiers)
-        sleep(3) // deja que el Dock y las apps que macOS reabre al iniciar sesión terminen de arrancar
+        if atLogin { sleep(3) } // deja que el Dock y las apps que macOS reabre al iniciar sesión terminen de arrancar
         let pending = missing()
         guard let last = pending.last?.offset else { return }
         let screen = CGDisplayBounds(CGMainDisplayID())
         if let spaces = desktops(at: screen), spaces.count < last + 1 { _ = addDesktops(last + 1 - spaces.count) }
         let available = desktops(at: screen)?.count ?? 0
         for (index, item) in pending where index < available {
+            if DispatchQueue.main.sync(execute: { arrangeCancelled }) { break }
             guard NSRunningApplication.runningApplications(withBundleIdentifier: item.bundleID).isEmpty else { continue }
             SpaceJumper.go(to: index + 1, flags: flags)
             usleep(800_000)
@@ -156,17 +158,22 @@ final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             usleep(500_000)
         }
-        SpaceJumper.go(to: 1, flags: flags)
+        if atLogin { SpaceJumper.go(to: 1, flags: flags) }
     }
     // MARK: Arrange Desktops
     var arranging = false
     var arrangeCancelled = false
+    // Igual que al arrancar: crea los escritorios que falten, abre las apps cerradas en el suyo,
+    // acomoda las ventanas y vuelve al escritorio donde estabas.
     @objc func arrangeDesktops() {
         guard !arranging, AXIsProcessTrusted() else { NSSound.beep(); return }
         arranging = true; arrangeCancelled = false
-        let items = DesktopStore.shared.items, others = DesktopStore.shared.othersDesktop, flags = WindowShortcuts.desktop.cgFlags
+        let items = DesktopStore.shared.items, others = DesktopStore.shared.othersDesktop
+        let mods = WindowShortcuts.desktop.systemModifiers, flags = WindowShortcuts.desktop.cgFlags
         moveQueue.async { [weak self] in
-            self?.arrange(items, others: others, flags: flags, returnTo: nil)
+            let start = SpaceJumper.currentDesktop()
+            self?.setUpDesktops(items, modifiers: mods, flags: flags, atLogin: false)
+            self?.arrange(items, others: others, flags: flags, returnTo: start)
             DispatchQueue.main.async { self?.arranging = false }
         }
     }

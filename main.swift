@@ -96,6 +96,10 @@ final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let shortcuts = NSMenuItem(title: "App Shortcuts…", action: #selector(showShortcuts), keyEquivalent: "")
         shortcuts.target = self
         menu.addItem(shortcuts)
+        let help = NSMenuItem(title: "Help…", action: #selector(showHelp), keyEquivalent: "")
+        help.target = self
+        menu.addItem(help)
+        menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Quit WindowSwitch", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         permItem.target = self
         login.target = self
@@ -110,6 +114,8 @@ final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self?.enable(prompt: false); Tiler.shared.start() }
         }
         enable(prompt: true)
+        // Sin permiso (o con un permiso viejo que ya no sirve): abre la ayuda con los pasos.
+        if !HelpWindow.active { HelpWindow.shared.show(auto: true) }
         Tiler.shared.start()
         if moveEnabled { let mods = WindowShortcuts.desktop.systemModifiers; moveQueue.async { setupDesktopShortcuts(mods) } }
         if DesktopStore.shared.keepOrder { moveQueue.async { applySpaceOrder(keep: true) } }
@@ -434,8 +440,9 @@ final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func grant() {
         if let tap = tap { CGEvent.tapEnable(tap: tap, enable: true); return }
         enable(prompt: false)
-        if tap == nil, let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") { NSWorkspace.shared.open(url) }
+        if tap == nil { HelpWindow.shared.show() }
     }
+    @objc func showHelp() { HelpWindow.shared.show() }
     @objc func toggleLogin(_ item: NSMenuItem) {
         if SMAppService.mainApp.status == .enabled { try? SMAppService.mainApp.unregister() } else { try? SMAppService.mainApp.register() }
         item.state = SMAppService.mainApp.status == .enabled ? .on : .off
@@ -460,10 +467,8 @@ final class Switcher: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let owner = Unmanaged<Switcher>.fromOpaque(context).takeUnretainedValue()
             return owner.handle(type, event)
         }, userInfo: Unmanaged.passUnretained(self).toOpaque())
-        guard let tap = tap else {
-            if !prompt { return }
-            let alert = NSAlert(); alert.messageText = "Keyboard access unavailable"; alert.informativeText = "Check Privacy & Security > Accessibility and Input Monitoring, then choose Grant Accessibility Permission… in the ⇥ menu bar menu."; alert.runModal(); return
-        }
+        // Si no se pudo crear, la ventana de ayuda (que abre el arranque) explica qué revisar.
+        guard let tap = tap else { return }
         if let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) { CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes) }
         CGEvent.tapEnable(tap: tap, enable: true)
     }
